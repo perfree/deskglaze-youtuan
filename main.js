@@ -43,11 +43,15 @@ function relax(ms = random(2500,5600)/energy()) {
   animate('rest','idle',ms);
 }
 function say(zh,en,ms=1700) {
-  if (!enabled('talk') || visit) return;
+  if (!enabled('talk') || visit || bubble?.chat) return;
   const text = tr(zh,en);
-  bubble = {text, until:now+ms};
+  bubble = {text,index:0,until:now+ms};
 }
 function hush() {
+  if (editor && editor===bubble && editor.sessionId) {
+    // 输入框没有键盘焦点变化时，拖拽、全屏或窗口遮挡也必须能撤销它。
+    desk.run(dialogCommand+'-SessionId '+editor.sessionId+' -Close',{timeout:4}).catch(()=>{});
+  }
   if (bubble) desk.layer('message',null);
   bubble = null;
 }
@@ -486,6 +490,12 @@ function decide() {
 }
 function advance() {
   if (state==='hop') return stepHop();
+  // 聊天时保留眨眼、听歌和回答动作，让输入框和猫留在原地。
+  if (bubble?.chat && !grab && !game && ['rest','emote','listen','greeting'].includes(state)) {
+    autoMusic();
+    if (now>=end) relax();
+    return;
+  }
   if (visit && !grab && (now>=visit.until || screen.saver || screen.idle)) leaveTop();
   if (!visit && !quiet && !game && !perch && !grab && !screen.idle && !screen.saver &&
       enabled('top') && now>=nextVisit && ['rest','listen'].includes(state)) goTop();
@@ -606,6 +616,213 @@ function drawEffects(left,top) {
 }
 
 // 图层。静止时只在帧期限到达时唤醒，移动同一帧只提交新的位置。
+// 漫画气泡使用桌面层。候选框包括小尖角和投影，碰到窗口、Dock、顶栏或岛就换边。
+const tip=15;
+const glyphWidth=ch=>/[iljft.,:;!' ]/.test(ch)?5.8:/[mwWM@%]/.test(ch)?14:/[a-z0-9]/.test(ch)?9:ch.codePointAt(0)<128?11:15.6;
+function wrapSpeech(text,width) {
+  // QuickJS 没有 DOM 测量接口。为中文标点、组合字符和 emoji 预留宽度。
+  const lines=[];
+  let line='',used=0;
+  for (const ch of text) {
+    const n=glyphWidth(ch);
+    if (line && used+n>width && !/[\u0300-\u036f\ufe0e\ufe0f\u200d]/.test(ch) && !line.endsWith('\u200d')) {
+      const cut=/[a-zA-Z0-9]/.test(ch) ? line.lastIndexOf(' ')+1 : 0;
+      const keep=cut>line.length*.4 ? cut : /^[，。！？、：；）》」]/.test(ch) ? line.length-[...line].pop().length : line.length;
+      lines.push(line.slice(0,keep).trimEnd());
+      line=line.slice(keep);
+      used=[...line].reduce((s,c)=>s+glyphWidth(c),0);
+    }
+    if (ch!==' ' || line) { line+=ch; used+=n; }
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+function speechBox(text,chatting) {
+  const a=area(), faceX=Math.round(x), faceY=Math.round(y-size*.54);
+  const short=chatting?0:Math.ceil([...text].reduce((v,c)=>v+glyphWidth(c),48));
+  for (const width of chatting ? [278,242,214,182] : [Math.max(92,Math.min(short,286))]) {
+    const lines=wrapSpeech(text,width-(chatting?34:45));
+    const rows=Math.min(chatting?4:2,lines.length);
+    const height=chatting ? 83+rows*21 : 20+rows*20;
+    const body={width,height,lines,rows,pages:Math.ceil(lines.length/rows)};
+    // 面颊的两侧优先。下沿有 Dock 时可向上挪，再试正上方。
+    for (const side of ['right','left','above','below']) {
+      const vertical=side==='above'||side==='below', right=side==='right';
+      const w=width+(vertical?0:tip), h=height+(vertical?tip:0);
+      const bx=vertical?clamp(faceX-Math.round(w*.5),a.l,a.r-w):right?Math.ceil(x+size*.52):Math.floor(x-size*.42-w);
+      const by=vertical?(side==='above'?Math.floor(y-size*.96-h):Math.ceil(y+size*.08)):
+        clamp(faceY-Math.round(height*.7),a.t,a.b-h);
+      for (const offset of vertical ? [0,-Math.round(width*.31),Math.round(width*.31)] : [0, -18,18,-36,36]) {
+        const box={x:Math.round(bx+(vertical?offset:0)),y:Math.round(by+(vertical?0:offset)),w,h};
+        const aim=vertical?faceX-box.x:faceY-box.y;
+        const span=vertical?width:height;
+        if (aim<6 || aim>span+6 || !fits(box) || occupied(box)) continue;
+        const ax=right?tip:0, ay=side==='below'?tip:0;
+        return {...box,...body,ax,ay,side,vertical,aim:clamp(aim,19,span-21),
+          input:{x:box.x+ax+16,y:box.y+ay+height-40,w:width-32,h:25}};
+      }
+    }
+  }
+  return null;
+}
+function comicInk(b,p,dots) {
+  const ink=[], op=(...args)=>ink.push(args.join(' '));
+  const {width:w,height:h,ax:l,ay:t,side,aim,vertical}=p;
+  const paper='#FFFCF4',edge='#794D45',rose='#E37775';
+  const pos=side==='right'||side==='below';
+  const base=vertical?(pos?t:t+h-3):(pos?l:l+w);
+  // 画布只有描边折线。用逐渐变细的短线填出漫画尖角，并抹掉它与圆角框之间的接缝。
+  function tail(color,inset) {
+    for (let i=0;i<=tip-2-inset;i++) {
+      const z=base+(pos?-1:1)*i;
+      const mid=aim+(vertical?0:i*.38), radius=(tip-i)*.69-inset;
+      if (radius<=0) break;
+      const lo=rounded(mid-radius),hi=rounded(mid+radius);
+      if (vertical) op('line',lo,z,hi,z,1.8,color);
+      else op('line',z,lo,z,hi,1.8,color);
+    }
+  }
+  op('rect',l,t+3,w,h-3,17,'#D7987E');
+  op('rect',l,t,w,h-3,17,edge);
+  tail(edge,0);
+  op('rect',l+1.9,t+1.9,w-3.8,h-6.8,15.2,paper);
+  tail(paper,2);
+  if (vertical) op('rect',aim-8,base-1,16,3,0,paper);
+  else op('rect',base-1,aim-8,3,16,0,paper);
+  const dot=(a,b,r)=>op('circle',l+a,t+b,r,rose);
+  const py=b.chat?19:h/2-1;
+  dot(21,py+3,4.4);
+  for(const [a,d] of [[14,0],[18,-5],[24,-5],[28,0]]) dot(a,py+d,2.1);
+  if (b.chat) {
+    op('text',l+35,t+6,76,24,12.5,'l','#AD5652',tr('釉团','Youtuan'));
+    op('icon',l+w-30,t+12,12,'E711','#A57466');
+    if (p.pages>1) {
+      op('icon',l+w-107,t+12,12,'E76B',b.index?edge:'#DEBEB2');
+      op('text',l+w-94,t+7,37,22,11.5,'c',edge,(b.index+1)+'/'+p.pages);
+      op('icon',l+w-56,t+12,12,'E76C',b.index+1<p.pages?edge:'#DEBEB2');
+    }
+    op('rect',l+11,t+h-44,w-22,33,13,b.hover||editor===b?'#FFE7DA':'#FCECE3');
+    if (b.wait) {
+      for (let i=0;i<3;i++) op('circle',l+w/2-10+i*10,t+h-27-(dots===i?3:0),2.9,rose);
+    } else {
+      op('text',l+22,t+h-40,w-78,25,12.5,'l','#945F54',
+        editor===b?tr('正在打开输入框','Opening…'):!chat.session?tr('打开聊天设置','Chat settings'):tr('回复釉团…','Reply to Youtuan…'));
+      op('circle',l+w-29,t+h-27.5,12,rose);
+      op('icon',l+w-35,t+h-33.5,12,'E724','#FFFFFF');
+    }
+  }
+  const first=b.index*p.rows;
+  p.lines.slice(first,first+p.rows).forEach((line,i)=>
+    op('text',l+(b.chat?16:37),t+(b.chat?30+i*21:7+i*20),w-(b.chat?30:43),23,b.chat?14:13,'l','#563832',line));
+  return ink;
+}
+const dialogCommand='powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File ".\\dialog.ps1" ';
+let editor=null, lastTap=null, layoutRevision=0;
+function showComic(text,wait=false) {
+  // 模型文字只能出现在单行 text 指令末尾，不能带画布分隔符。
+  const safe=text.replace(/[;\x00-\x1f\x7f|\u2028\u2029]/g,c=>c===';'?'；':c==='|'?'｜':' ');
+  bubble={chat:true,index:0,text:safe,wait,until:now+(wait?40000:Math.min(26000,11000+90*[...safe].length))};
+}
+function drawSpeech() {
+  if (!bubble) return Infinity;
+  const b=bubble;
+  if (!enabled('talk') || now>=b.until || visit) { hush(); return Infinity; }
+  const layout=[x,y,size,layoutRevision].join('/');
+  if (!b.box || b.layout!==layout) {
+    if (b.chat && occupied({x:x-size*.4,y:y-size*.88,w:size*.87,h:size*.86})) {
+      hush(); return Infinity;
+    }
+    const p=speechBox(b.text,b.chat);
+    if (!p || (editor===b && b.box && (p.input.x!==b.box.input.x || p.input.y!==b.box.input.y ||
+        p.input.w!==b.box.input.w || b.scale!==screen.scale))) {
+      hush(); return Infinity;
+    }
+    b.box=p; b.scale=screen.scale; b.layout=layout;
+    b.index=clamp(b.index,0,p.pages-1);
+  }
+  const p=b.box, dots=b.wait?Math.floor(now/260)%3:0;
+  const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b].join('/');
+  const pos=p.x+','+p.y;
+  if (b.key!==key || b.pos!==pos) {
+    const patch={x:p.x,y:p.y};
+    if (b.key!==key) Object.assign(patch,{w:p.w,h:p.h,hit:true,level:'desktop',draw:comicInk(b,p,dots)});
+    desk.layer('message',patch);
+    b.key=key; b.pos=pos;
+  }
+  if (b.hover && !b.wait) b.until=Math.max(b.until,now+4000);
+  return Math.min(b.wait?260:Infinity,b.until-now);
+}
+function chatTab() {
+  page=1;
+  panel(true);
+  if (!panelOpen) desk.open(':plugin:youtuan');
+}
+async function replyHere() {
+  if (!screen || screen.full || grab || editor || chat.prompting || chat.pending || chat.autoBusy) return;
+  if (!enabled('talk') || chatProblem() || !chat.session) return chatTab();
+  now=Date.now();
+  if (game || visit) home();
+  if (state==='hop') sit(null,x);
+  if (!['rest','listen'].includes(state)) relax();
+  if (!bubble?.chat) showComic(chat.history.at(-1)?.reply||tr('喵，我在听呢！','Meow, I’m listening!'));
+  const b=bubble, generation=chat.generation;
+  b.until=now+65000;
+  editor=b;
+  tick();
+  if (bubble!==b || !b.box) { editor=null; return chatTab(); }
+  const input=b.box.input;
+  // 只传逻辑坐标、语言和取消标识。用户输入走宿主的 stdout 管道，不拼进命令行或落盘。
+  const dims=[input.x,input.y,input.w,input.h,screen.w,screen.h].map(Math.round);
+  let result,failed=false;
+  try {
+    if (!dims.every(Number.isSafeInteger)) throw Error('Invalid box');
+    b.sessionId=Date.now();
+    const cmd=dialogCommand+dims.join(' ')+' '+tr('zh','en')+' -SessionId '+b.sessionId;
+    result=JSON.parse(await desk.run(cmd,{timeout:60}));
+    if (!['send','cancel'].includes(result?.action)) throw Error('Invalid input');
+  } catch { failed=true; }
+  finally { editor=null; }
+  if (bubble!==b || generation!==chat.generation || screen.full || grab) return;
+  now=Date.now();
+  b.until=now+8500;
+  b.hover=false;
+  tick();
+  if (failed) return chatTab();
+  const msg=result.action==='send' && typeof result.text==='string' && result.text.trim();
+  if (msg && [...msg].length<=240) return sendChat(msg);
+}
+function speechEvent(e) {
+  const b=bubble,p=b?.box;
+  if (!p) return;
+  const lx=e.x-p.x-p.ax,ly=e.y-p.y-p.ay;
+  const zone=()=> {
+    if (lx<0 || lx>p.width || ly<0 || ly>p.height) return '';
+    if (b.chat && ly<32) {
+      if (lx>p.width-41) return 'close';
+      if (p.pages>1 && lx>p.width-119) return lx>p.width-75?'next':'prev';
+    }
+    return 'reply';
+  };
+  if (e.type==='enter' || e.type==='leave') {
+    b.hover=e.type==='enter';
+    if (b.hover) b.until=Math.max(b.until,now+4500);
+  } else if (e.type==='down' && e.button===0) {
+    b.press=zone();
+  } else if (e.type==='up' && e.button===0 || e.type==='wheel') {
+    const act=e.type==='wheel'?(e.delta>0?'prev':'next'):zone()===b.press?b.press:'';
+    b.press='';
+    if (act==='close') hush();
+    else if (!b.wait && !editor) {
+      if (act==='reply') return replyHere();
+      if (act==='prev' || act==='next') {
+        b.index=clamp(b.index+(act==='next'?1:-1),0,p.pages-1);
+        b.until=now+14000;
+      }
+    }
+  }
+  tick();
+}
+
 function draw() {
   if (state==='between') return end-now;
   const c = clips[action], dt = Math.max(0,now-began);
@@ -643,30 +860,7 @@ function draw() {
     delay = Math.min(delay,screen.saver ? 36 : 16);
   if (visit) delay=Math.min(delay,visit.until-now);
   delay=Math.min(delay,drawEffects(left,top));
-  if (bubble && (!enabled('talk') || now>=bubble.until)) hush();
-  if (bubble) {
-    const a = area(), msg=bubble.text;
-    const width = Math.min(screen.w-8,[...msg].reduce((n,ch)=>n+(ch.charCodeAt(0)>255?13:7.4),24));
-    const bx = Math.round(clamp(left+(size-width)/2,4,screen.w-width-4));
-    const by = Math.round(clamp(top-30<a.t ? top+size : top-30,a.t,a.b-28));
-    const at = bx+','+by;
-    const box={x:bx,y:by,w:width,h:28};
-    if (occupied(box) || screen.island && intersects(box,screen.island)) {
-      hush();
-      return delay;
-    }
-    if (bubble.pos!==at) {
-      const patch = {x:bx,y:by};
-      if (!bubble.pos) Object.assign(patch,{w:width,h:28,hit:false,level:'desktop',draw:[
-        'rect 0 0 '+width+' 28 13 #FFF7E7',
-        'text 0 3 '+width+' 22 12.5 c #633E34 '+msg
-      ]});
-      desk.layer('message',patch);
-      bubble.pos=at;
-    }
-    delay = Math.min(delay,bubble.until-now);
-  }
-  return delay;
+  return Math.min(delay,drawSpeech());
 }
 function tick() {
   clearTimeout(tickId);
@@ -687,6 +881,7 @@ function tick() {
 
 function menu() {
   const commands = [
+    ['speak','和釉团聊天','Chat with Youtuan'],
     ['pet','摸摸头','Pet'],
     ['jump','跳一下','Jump'],
     ['run','跑一圈','Run'],
@@ -785,10 +980,7 @@ function autoReady() {
       screen.idle || screen.saver || quiet || grab || visit || game || bubble ||
       !['listen','rest'].includes(state)) return false;
   const cat={x:x-size*.43,y:y-size*.94,w:size*.96,h:size*.94};
-  const bx=clamp(x+size*.0625-142,4,screen.w-288);
-  const by=cat.y-30<area().t ? cat.y+size : cat.y-30;
-  const speech={x:bx,y:by,w:284,h:28};
-  return !occupied(cat) && fits(speech) && !occupied(speech);
+  return !editor && !occupied(cat) && !!speechBox('喵'.repeat(18),true);
 }
 function maybeInitiate() {
   if (now<chat.next || panelOpen || chat.pending || chat.autoBusy || chat.prompting || chat.error || chatProblem() || !autoReady()) return;
@@ -974,6 +1166,8 @@ function chatPanel() {
         prev?.reply||tr('喵，我在听。今天过得怎么样？','Meow, I’m listening. How was your day?')},
       {tag:'gap'}
     );
+    if (enabled('talk') && !chat.pending && !chat.autoBusy)
+      data.push({tag:'row',act:'speak',icon:'E8F2',text:tr('在釉团身边聊天','Chat by Youtuan'),right:tr('双击小猫','Double-click')});
     if (!chat.pending && !chat.autoBusy) data.push(
       {tag:'input',act:'chat_send',icon:'E8F2',text:tr('和釉团说句话，回车发送','Message Youtuan, then press Enter')},
       {tag:'button',act:'chat_send',icon:'E724',text:tr('发送','Send')}
@@ -1013,18 +1207,13 @@ function personality() {
     '开头可用一个动作标记 [wave]、[heart]、[jump]、[tail] 或 [peek]，接着写纯文本。';
 }
 function showReply(reply,mood) {
-  if (!screen || screen.full || grab || game || sleepy() || quiet || visit ||
-      !['rest','listen','greeting','emote'].includes(state)) return;
+  if (!screen || screen.full || grab || game || sleepy() || visit ||
+      !['rest','listen','greeting','emote','run','preview','wake'].includes(state)) return;
   now=Date.now();
   const motion={wave:'wave',heart:'tail',jump:'jump',tail:'tail',peek:'peekaboo'}[mood]||'wave';
-  if (mood==='heart') heartsUntil=now+1650;
-  animate('emote',listening()?'groove':motion);
-  // 只把纯文本传给画布，限制宽度，不让模型生成指令或改变设置。
-  const line=shortText(reply.replace(/;/g,'；').replace(/\|/g,'｜'),Math.min(23,Math.max(6,Math.floor((screen.w-32)/13))));
-  if (enabled('talk')) {
-    say(line,line,3900);
-    bubble.chat=true;
-  }
+  if (!quiet && mood==='heart') heartsUntil=now+1650;
+  if (!quiet) animate('emote',listening()?'groove':motion);
+  if (enabled('talk')) showComic(reply);
   tick();
 }
 function chatAction(act,text='') {
@@ -1060,7 +1249,7 @@ function chatAction(act,text='') {
   panel(true);
 }
 async function sendChat(user,background=false) {
-  if (!chat.session || chat.prompting || chatProblem()) return;
+  if (!chat.session || editor || chat.pending || chat.autoBusy || chat.prompting || chatProblem()) return;
   const generation=++chat.generation;
   const connection=chat.session;
   const messages=[{role:'system',content:personality()}];
@@ -1073,6 +1262,15 @@ async function sendChat(user,background=false) {
   chat.pending=user||'';
   chat.autoBusy=!user;
   chat.error='';
+  let waiting=null;
+  if (!background && screen && !screen.full && !grab && !visit && !game && enabled('talk') &&
+      ['rest','run','emote','greeting','listen','wake','preview'].includes(state)) {
+    now=Date.now();
+    if (state==='run' || state==='preview' || state==='wake') relax();
+    showComic(tr('让我想一想喵','Let me think…'),true);
+    waiting=bubble;
+    tick();
+  }
   panel(true);
   try {
     if (connection.kind==='dpapi') {
@@ -1080,8 +1278,10 @@ async function sendChat(user,background=false) {
       try { token=await unlockCredential(connection); }
       catch {
         if (generation!==chat.generation) return;
+        const visible=waiting && bubble===waiting;
         pauseConnection();
         chat.error=tr('无法解密，自动连接已暂停。请用原 Windows 账户重试或重新保存。','Cannot unlock. Retry with the original Windows account or replace the key.');
+        if (visible) showReply(chat.error);
         panel(true);
         return;
       }
@@ -1102,8 +1302,10 @@ async function sendChat(user,background=false) {
     if (generation!==chat.generation) return;
     if (!result.ok) {
       if (result.status===401 || result.status===403) {
+        const visible=waiting && bubble===waiting;
         pauseConnection();
         chat.error=tr('认证失败，请重新输入密钥。','Authentication failed. Check your key.');
+        if (visible) showReply(chat.error);
       } else chat.error=tr('请求失败，请检查模型和接口。','Check your model and endpoint.')+' HTTP '+Number(result.status);
     } else {
       const data=await result.json();
@@ -1115,7 +1317,7 @@ async function sendChat(user,background=false) {
       if (!reply) chat.error=tr('未收到文字回复，请检查模型格式。','No text reply. Check the model format.');
       else if ((user || reply!=='[skip]') && (!background || autoReady())) {
         chat.history=chat.history.concat({user,reply}).slice(-4);
-        showReply(reply,mark?.[1]);
+        if (!waiting || bubble===waiting) showReply(reply,mark?.[1]);
       }
     }
   } catch {
@@ -1124,6 +1326,10 @@ async function sendChat(user,background=false) {
   }
   chat.pending='';
   chat.autoBusy=false;
+  if (waiting && bubble===waiting) {
+    if (chat.error) showReply(chat.error);
+    else hush();
+  }
   panel(true);
 }
 
@@ -1168,6 +1374,7 @@ desk.on('media', e=>{
 });
 desk.on('space', s=>{
   now = Date.now();
+  layoutRevision++;
   const initial = !screen, wasFull = screen?.full, oldIdle=screen?.idle;
   screen=s;
   if (s.full) {
@@ -1190,8 +1397,10 @@ desk.on('space', s=>{
   tick();
 });
 desk.on('layer', e=>{
-  if (!screen || screen.full || e.name!=='kitten') return;
+  if (!screen || screen.full) return;
   now=Date.now();
+  if (e.name==='message') return speechEvent(e);
+  if (e.name!=='kitten') return;
   if (['near','far','wheel'].includes(e.type)) {
     if (e.type==='wheel' && state==='hop') return;
     pointerEvent(e);
@@ -1206,6 +1415,8 @@ desk.on('layer', e=>{
     grab.last=now;
     if (!grab.moved) {
       if (Math.hypot(e.x-grab.x,e.y-grab.y)<5) return;
+      lastTap=null;
+      if (bubble?.chat) hush();
       game=perch=visit=null;
       size=desktopSize();
       grab.moved=true;
@@ -1226,12 +1437,18 @@ desk.on('layer', e=>{
     }
     else if (state!=='fall') {
       if (state==='hop') sit(null,x);
+      if (lastTap && now-lastTap.at<=420 && Math.hypot(e.x-lastTap.x,e.y-lastTap.y)<12 && !game) {
+        lastTap=null;
+        return replyHere();
+      }
+      lastTap=game?null:{x:e.x,y:e.y,at:now};
       pet();
     }
   } else return;
   tick();
 });
 desk.on('act',({act,text})=>{
+  if (act==='speak') return replyHere();
   if (act==='page') {
     page=Math.max(0,pages.indexOf(text));
     return panel(true);
@@ -1243,6 +1460,7 @@ desk.on('act',({act,text})=>{
     return desk.set(act.slice(5),text);
   if (!screen || screen.full || grab) return;
   now=Date.now();
+  if (bubble?.chat && act!=='pet') hush();
   if (state==='hop') { sit(null,x); relax(); }
   if (act==='quiet') {
     quiet=!quiet;

@@ -17,8 +17,9 @@ function harness(layout=screen(), settings={}, fetch, storage=new Map(), run, st
   const math=Object.create(Math);
   math.random=()=>((seed=seed*16807%2147483647)/2147483647);
   let panel=[];
+  const opened=[];
   const desk={
-    lang:'zh',settings,storage,run,readText:read,bar(){},panel(v){panel=v},menu(){},
+    lang:'zh',settings,storage,run,readText:read,bar(){},panel(v){panel=v},menu(){},open(t){opened.push(t)},
     set(k,v){settings[k]=String(v);handlers.set(settings)},
     on:(name,f)=>{handlers[name]=f},
     layer(name,v) {
@@ -46,7 +47,7 @@ function harness(layout=screen(), settings={}, fetch, storage=new Map(), run, st
   }
   const event=(type,x=700,y=350,button=0)=>handlers.layer({name:'kitten',type,x,y,button});
   handlers.space(layout);
-  return {read:code=>vm.runInContext(code,env),elapse,layers,storage,layout,handlers,event,
+  return {read:code=>vm.runInContext(code,env),elapse,layers,storage,layout,handlers,event,opened,
     click(){event('down');event('up')},act:(act,text)=>handlers.act({act,text}),count:()=>count,
     panel:()=>panel,
     set(patch){Object.assign(settings,patch);handlers.set(patch)}};
@@ -592,4 +593,131 @@ test('authorization failure persists a paused connection and temporary access st
   assert.equal(h.read('chat.session.token'),'another-fixture');
   assert(!JSON.stringify([...db]).includes('another-fixture'));
   assert.equal(boot(db).read('chat.session'),null);
+});
+
+function bedside(run,fetch,patch={}) {
+  const h=harness(screen(),{...aiSettings(),size:72,top:0,roam:0,nap:0,seek:0,...patch},fetch,new Map(),run);
+  openChat(h);h.act('chat_anonymous');h.handlers.hide();
+  return h;
+}
+function tapBubble(h,zone='reply') {
+  const b=h.read('bubble.box');
+  const offsets={prev:101,next:50,close:23,reply:b.width/2};
+  const x=b.x+b.ax+b.width-offsets[zone], y=b.y+b.ay+(zone==='reply'?b.height-26:18);
+  const fire=type=>h.handlers.layer({type,name:'message',x,y,button:0});
+  fire('down');return fire('up');
+}
+test('offline double click goes straight to Chat, without enabling AI or sending anything',()=>{
+  const h=harness();
+  h.click();assert.deepEqual(h.opened,[]);
+  h.elapse(110);h.click();
+  assert.deepEqual(h.opened,[':plugin:youtuan']);
+  assert(h.panel().some(v=>v.act==='chat_toggle'&&!v.check));
+  assert.equal(h.read('editor'),null);
+});
+test('double click holds the pet still, submits once, and lets the user reply from the comic',async()=>{
+  const calls=[],cmds=[];
+  let finish;
+  const h=bedside(cmd=>{cmds.push(cmd);return new Promise(r=>finish=r)},async(url,req)=>{
+    calls.push(JSON.parse(req.body));return answer('[heart] 我想吃鱼！');
+  },{roam:1,top:1,seek:1,nap:1});
+  h.click();h.elapse(150);h.click();
+  assert(h.read('editor && editor===bubble'));
+  const x=h.read('x'),y=h.read('y');
+  assert.equal(h.layers.message.level,'desktop');assert.equal(h.layers.message.hit,true);
+  assert.equal(cmds.length,1);
+  assert.match(cmds[0],/dialog\.ps1" (?:\d+ ){6}zh -SessionId \d+$/);
+  await tapBubble(h);h.elapse(39000);
+  assert.equal(cmds.length,1);assert.equal(calls.length,0);assert.equal(h.read('x'),x);assert.equal(h.read('y'),y);
+  finish(JSON.stringify({action:'send',text:'我也想吃鱼 ; | 你好'}));await flushed();
+  assert.equal(calls.length,1);assert.equal(calls[0].messages.at(-1).content,'我也想吃鱼 ; | 你好');
+  assert.equal(h.read('bubble.text'),'我想吃鱼！');
+  const done=tapBubble(h);
+  assert.equal(cmds.length,2);assert(!cmds[1].includes('吃鱼'));
+  finish('{"action":"send","text":"吃什么鱼"}');await done;
+  assert.equal(calls[1].messages.at(-2).content,'我想吃鱼！');
+  assert.equal(calls[1].messages.at(-1).content,'吃什么鱼');
+  assert.deepEqual(h.opened,[]);assert(!JSON.stringify([...h.storage]).includes('吃鱼'));
+  tapBubble(h,'close');assert.equal(h.layers.message,undefined);
+});
+test('proactive speech does not steal focus and its reply uses the original context',async()=>{
+  let opened=0;const payloads=[];
+  const h=bedside(async()=>{opened++;return '{"action":"send","text":"当然啦"}'},async(url,req)=>{
+    payloads.push(JSON.parse(req.body));return answer(payloads.length===1?'一起去看鱼？':'好呀！');
+  },{proactive:'1'});
+  h.handlers.media({playing:true});h.elapse(61200);await flushed();
+  assert.equal(opened,0);assert.equal(h.read('bubble.text'),'一起去看鱼？');
+  h.handlers.layer({name:'message',type:'enter'});h.elapse(18000);
+  await tapBubble(h);
+  assert.equal(opened,1);assert.equal(payloads[1].messages.at(-2).content,'一起去看鱼？');
+  assert.equal(h.read('bubble.text'),'好呀！');
+});
+test('whole long answer can be paged with arrows and wheel and cannot inject canvas commands',async()=>{
+  const text='你说;|听歌🎶'.repeat(22);
+  const h=bedside(async()=>'{"action":"cancel"}',async()=>answer(text));
+  openChat(h);await h.act('chat_send','hi');
+  const p=h.read('bubble.box');
+  assert(p.pages>=3);
+  assert.equal(p.lines.join(''),text.replaceAll(';','；').replaceAll('|','｜'));
+  for(let i=1;i<p.pages;i++){
+    await tapBubble(h,'next');
+    assert.equal(h.read('bubble.index'),i);
+    assert(h.layers.message.draw.every(v=>!v.includes(';')&&!v.includes('|')));
+    assert(h.layers.message.draw.some(v=>v.endsWith(p.lines[i*p.rows])));
+  }
+  await tapBubble(h,'prev');assert.equal(h.read('bubble.index'),p.pages-2);
+  h.handlers.layer({name:'message',type:'wheel',delta:-1});assert.equal(h.read('bubble.index'),p.pages-1);
+  h.elapse(15500);assert.equal(h.layers.message,undefined);
+});
+test('dismiss, configuration change, drag, fullscreen and occlusion void active native input',async()=>{
+  for(const interrupt of ['close','server','drag','full','covered','talk']){
+    let finish,sent=0,closed=0;
+    const h=bedside(cmd=>{
+      if(cmd.endsWith(' -Close')){closed++;return Promise.resolve('')}
+      return new Promise(r=>finish=r);
+    },async()=>{sent++;return answer('oops')});
+    const done=h.act('speak');
+    if(interrupt==='server')h.set({endpoint:'https://example.org/v1'});
+    if(interrupt==='close')tapBubble(h,'close');
+    if(interrupt==='drag')drag(h,200,400);
+    if(interrupt==='full')h.handlers.space({...h.layout,full:true});
+    if(interrupt==='covered')h.handlers.space({...h.layout,windows:[{x:0,y:32,w:1600,h:968}]});
+    if(interrupt==='talk')h.set({talk:'0'});
+    finish('{"action":"send","text":"stale"}');await done;
+    assert.equal(closed,1,interrupt);assert.equal(sent,0,interrupt);
+    assert.equal(h.read('editor'),null);
+  }
+});
+test('native cancel and invalid input send nothing, unavailable script falls back to host input',async()=>{
+  for(const result of ['{"action":"cancel"}','{"action":"send","text":" "}',JSON.stringify({action:'send',text:'a'.repeat(241)}),'invalid']){
+    let calls=0;
+    const h=bedside(async()=>result,()=>calls++);
+    await h.act('speak');assert.equal(calls,0);
+    assert.equal(h.opened.length,result==='invalid'?1:0);
+  }
+});
+test('dismissed pending bubble stays closed on completion and failed requests give visible feedback',async()=>{
+  let finish;
+  const h=bedside(async()=>'{"action":"send","text":"test"}',()=>new Promise(r=>finish=r));
+  const done=h.act('speak');await flushed();
+  assert(h.read('bubble.wait'));const dots=h.layers.message.draw;
+  h.elapse(360);assert.notDeepEqual(dots,h.layers.message.draw);
+  tapBubble(h,'close');finish(answer('late'));await done;
+  assert.equal(h.layers.message,undefined);assert.equal(h.read('chat.history.length'),1);
+  const again=h.act('speak');await flushed();
+  finish({ok:false,status:401});await again;
+  assert.match(h.read('bubble.text'),/认证失败/);assert.equal(h.read('chat.session'),null);
+});
+test('comic follows exposed window, flips at edges and stays within the available desktop',()=>{
+  const h=bedside(async()=>'{"action":"cancel"}');
+  h.read('sit(screen.windows[0],400);relax();showComic("陪你发呆");tick()');
+  const x=h.layers.message.x;
+  h.layout.windows[0].x+=40;h.handlers.space(h.layout);
+  assert.equal(h.layers.message.x,x+40);
+  for (const px of [50,1550,810]){
+    h.read('sit(null,'+px+');relax();showComic("晚安".repeat(86));tick()');
+    assert(h.read('bubble && fits(bubble.box) && !occupied(bubble.box)'));
+    assert.equal(h.layers.message.level,'desktop');
+    if(px!==810)assert.equal(h.read('bubble.box.side'),px<100?'right':'left');
+  }
 });
