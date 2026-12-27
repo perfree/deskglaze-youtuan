@@ -66,7 +66,7 @@ try {
         $null=$win.Handle
     }
     $started=$child.Start()
-    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout')}
+    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media')}
     Send-Layout $windows
     $boot=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite *'}
     if ($boot.w -ne 128) {throw 'Unexpected initial size'}
@@ -90,8 +90,34 @@ try {
     Send-PetEvent 'layer' @{name='kitten';type='up';button=0;x=640;y=290}
     Send-PetEvent 'space' @{w=1800;h=1150;full=$true}
     $null=Read-PetUpdate {param($v) $v.w -eq 0}
-    Send-HostPacket @{t='unload';id='youtuan'}
     Write-Output 'Drag, release and full-screen suppression passed.'
+    $layout=@{
+        w=1800;h=1150;scale=1;windows=@()
+        bar=@{x=50;y=4;w=1700;h=30;items=@(@{x=0;w=290},@{x=1380;w=320})}
+        island=@{x=800;y=4;w=200;h=30;open=$false}
+        dock=@{x=500;y=1075;w=800;h=75;pos=0}
+    }
+    Send-PetEvent 'space' $layout
+    Send-PetEvent 'act' @{act='home'}
+    # Idle anchor is 304/320. At x=1368 this lands beside the Dock.
+    $null=Read-PetUpdate {param($v) $v.w -eq 128 -and [Math]::Abs($v.y-1025.4) -lt .1}
+    Send-PetEvent 'act' @{act='top'}
+    $bar=Read-PetUpdate {param($v) $v.w -eq 28}
+    if ($bar.x -lt 347 -or $bar.x+28 -gt 1423 -or ($bar.x -lt 1012 -and $bar.x+28 -gt 788)) {throw 'Top bar collision'}
+    $layout.bar.items=@(@{x=0;w=1700})
+    Send-PetEvent 'space' $layout
+    $null=Read-PetUpdate {param($v) $v.w -eq 128 -and [Math]::Abs($v.y-1025.4) -lt .1}
+    Write-Output 'Dock edge, top bar visit and icon avoidance passed.'
+    Send-PetEvent 'media' @{playing=$true}
+    $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * cat6.png'}
+    Send-PetEvent 'media' @{playing=$false}
+    $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * 0 cat0.png'}
+    Send-PetEvent 'layer' @{name='kitten';type='near';x=1392;y=1065}
+    $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * 6 cat0.png'}
+    Send-PetEvent 'layer' @{name='kitten';type='wheel';delta=-1}
+    $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * 15 cat0.png'}
+    Write-Output 'Playback, pause, pointer and wheel events passed.'
+    Send-HostPacket @{t='unload';id='youtuan'}
 } finally {
     foreach ($win in $windows) {$win.Dispose()}
     if ($started -and -not $child.HasExited) {
