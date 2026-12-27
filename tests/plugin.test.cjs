@@ -10,7 +10,7 @@ const screen = () => ({
   dock:{x:400,y:930,w:800,h:70,pos:0},
   windows:[{id:'a',x:210,y:240,w:425,h:370},{id:'b',x:890,y:350,w:435,h:315}]
 });
-function harness(layout=screen(), settings={}) {
+function harness(layout=screen(), settings={}, fetch) {
   let time=100000, timer=0, count=0, seed=8941;
   const timers=new Map(), handlers={}, layers={}, storage=new Map();
   const math=Object.create(Math);
@@ -27,7 +27,7 @@ function harness(layout=screen(), settings={}) {
       count++;
     }
   };
-  const env=vm.createContext({desk,Math:math,Date:{now:()=>time},
+  const env=vm.createContext({desk,fetch,Math:math,Date:class extends Date {static now(){return time}},
     setTimeout(f,delay){timers.set(++timer,{f,at:time+delay});return timer},
     clearTimeout(n){timers.delete(n)}
   });
@@ -269,11 +269,214 @@ test('panel uses six illustrated cards, four icon shortcuts and native settings'
   for(const c of cells) assert(c.icon && c.cols===4 && c.right.length<5);
   h.act('page','偏好设置');
   const switches=h.panel().filter(e=>e.tag==='switch');
-  assert.equal(switches.length,8);
+  assert.equal(switches.length,9);
   for(const e of switches)assert(e.icon && e.text.length<13);
   h.act('pref_top','0');h.act('size','152');h.act('energy','活泼');
   assert.deepEqual(settings,{top:'0',size:'152',energy:'1.6'});
   assert.equal(h.layers.kitten.w,152);
   assert.equal(h.panel().find(e=>e.act==='pref_top').check,false);
   h.act('page','陪我玩');assert(h.panel().some(e=>e.tag==='columns'));
+});
+
+test('maximizing over an existing terminal detaches it in either HWND order',()=>{
+  for(const first of [true,false]) {
+    const s=screen(),h=harness(s,{size:'72',seek:0,roam:0,top:0});
+    assert.equal(h.layers.kitten.level,'desktop');
+    assert.equal(h.layers.message.level,'desktop');
+    drag(h,415,110);h.elapse(1400);
+    assert.equal(h.read('perch.id'),'a');
+    h.act('run');h.elapse(80);
+    const chrome={id:'chrome',x:0,y:32,w:1600,h:912};
+    if(first)s.windows.unshift(chrome);else s.windows.push(chrome);
+    h.handlers.space(s);
+    assert.equal(h.read('perch'),null);
+    assert.equal(h.layers.kitten.level,'desktop');
+    assert.equal(h.read('y'),928);
+    assert.equal(h.layers.message,undefined);
+    assert.equal(h.layers.effects,undefined);
+    h.act('perch');assert.equal(h.read('perch'),null);
+    drag(h,415,110);h.elapse(1700);assert.equal(h.read('perch'),null);
+    h.act('game');h.elapse(1600);assert.equal(h.read('game'),null);
+    assert.equal(h.layers.kitten.level,'desktop');
+    s.windows=s.windows.filter(w=>w!==chrome);h.handlers.space(s);
+    drag(h,415,110);h.elapse(1500);
+    assert.equal(h.read('perch.id'),'a');
+  }
+});
+test('occlusion ends peeking, preserves sleep and still permits unblocked windows',()=>{
+  const h=harness();
+  h.act('game');h.elapse(1100);
+  const cover={id:'other',x:0,y:32,w:1600,h:968};
+  h.layout.windows.push(cover);h.handlers.space(h.layout);
+  assert.equal(h.read('state'),'between');
+  assert.equal(h.layers.kitten.w,0);
+  h.elapse(1000);
+  assert.equal(h.read('game'),null);
+  h.layout.windows.pop();h.handlers.space(h.layout);
+  drag(h,415,95);h.elapse(1450);h.act('nap');h.elapse(4000);
+  h.layout.windows.push({...cover,w:680,h:610});h.handlers.space(h.layout);
+  assert.equal(h.read('perch'),null);assert.equal(h.read('state'),'sleep');
+  h.act('perch');assert.equal(h.read('perch.id'),'b');
+  h.act('game');
+  assert.notEqual(h.read('game?.site.id'),'a');
+});
+test('drag keeps native capture, releases its ghost, and top bar resets the layer',()=>{
+  const h=harness(barScreen());
+  h.event('down',800,500);h.event('move',840,625);
+  assert.equal(h.layers.kitten.level,'desktop');
+  assert.equal(h.layers.held.level,'top');
+  assert.equal(h.layers.held.hit,false);
+  assert.match(h.layers.kitten.draw[0],/13 cat2.png$/);
+  h.event('up',840,625);
+  assert.equal(h.layers.held,undefined);
+  h.act('top');assert.equal(h.layers.kitten.level,'top');
+  drag(h,540,420);assert.equal(h.layers.kitten.level,'desktop');
+  h.event('down');h.event('move',500,55);
+  h.handlers.space({...h.layout,full:true});
+  assert.equal(h.layers.held,undefined);
+  assert.equal(h.layers.kitten.w,0);
+});
+test('music notes move, and effects are transient, click-through, beneath windows',()=>{
+  const h=harness(screen(),{size:72});
+  h.handlers.media({playing:true});
+  const first=h.layers.effects;
+  assert(first && first.hit===false && first.level==='desktop');
+  assert(first.draw.some(v=>v.startsWith('circle ')));
+  h.elapse(200);assert.notDeepEqual(first.draw,h.layers.effects.draw);
+  h.handlers.media({playing:false});assert.equal(h.layers.effects,undefined);
+  h.click();assert(h.layers.effects.draw.some(v=>v.includes('EB52')));
+  h.elapse(2300);
+  h.act('nap');h.elapse(4200);assert(h.layers.effects.draw.some(v=>v.startsWith('text ')));
+  h.set({effects:0});assert.equal(h.layers.effects,undefined);
+  h.set({effects:1});h.handlers.space({...h.layout,saver:true});assert.equal(h.layers.effects,undefined);
+});
+const aiSettings=()=>({ai:'1',model:'fixture',endpoint:'http://127.0.0.1:12345/v1/'});
+function connected(fetch,settings=aiSettings()) {
+  const h=harness(screen(),settings,fetch);
+  h.handlers.show();h.act('page','聊天');h.act('chat_connect','session-fixture');
+  return h;
+}
+const answer=content=>({ok:true,json:async()=>({choices:[{message:{content}}]})});
+test('AI is opt-in, rejects insecure endpoints and never submits background events',async()=>{
+  let sent=0;
+  for(const settings of [
+    {...aiSettings(),ai:'0'}, {...aiSettings(),model:''},
+    {...aiSettings(),style:'custom'}, ...['http://example.org/v1','http://localhost.evil/v1',
+      'https://user:pass@host/api','https://example.org?token=abc','http://127.0.0.1:8080@host/v1']
+      .map(endpoint=>({...aiSettings(),endpoint}))
+  ]){
+    const h=connected(()=>sent++,settings);
+    await h.act('chat_send','hi');
+    assert(!h.panel().some(p=>p.tag==='input'));
+  }
+  const h=connected(()=>sent++);
+  h.elapse(180000);h.handlers.media({playing:true});h.act('pet');h.act('listen');
+  assert.equal(sent,0);
+});
+test('AI sends only short chat history and selected voice, with no persistent key or chat logs',async()=>{
+  const requests=[];
+  const h=connected(async(url,req)=>{
+    requests.push({url,token:req.headers.Authorization,...JSON.parse(req.body)});
+    return answer('[heart] 摸摸头;rect 0 0 4 4 0 fg');
+  });
+  h.act('chat_style','活泼');
+  for(let i=0;i<6;i++)await h.act('chat_send','消息'+i);
+  assert.equal(requests.length,6);
+  const r=requests.at(-1);
+  assert.equal(r.url,'http://127.0.0.1:12345/v1/chat/completions');
+  assert.equal(r.token,'Bearer session-fixture');
+  assert.equal(r.messages.length,10);assert.match(r.messages[0].content,/活泼/);
+  assert.equal(r.messages[1].content,'消息1');
+  assert.equal(r.messages.at(-1).content,'消息5');
+  assert.equal(h.read('action'),'tail');
+  assert(!h.layers.message.draw.at(-1).includes(';'));
+  assert(!JSON.stringify(h.panel()).includes('session-fixture'));
+  assert.equal(h.storage.size,0);
+  h.set({style:'custom',persona:'喜欢说双关语'});
+  await h.act('chat_send','新风格');assert.equal(requests.at(-1).messages.length,2);
+  assert.match(requests.at(-1).messages[0].content,/双关语/);
+  h.act('chat_clear');assert.equal(h.read('chat.history.length'),0);
+  h.act('chat_end');assert.equal(h.read('chat.session'),null);
+});
+test('late replies cannot survive clear, style changes, service changes or AI being disabled',async()=>{
+  for(const op of ['clear','style','endpoint','disabled']){
+    let release,n=0;
+    const h=connected(()=>{n++;return new Promise(resolve=>release=resolve)});
+    const done=h.act('chat_send','hello');
+    await h.act('chat_send','duplicate');assert.equal(n,1);
+    if(op==='clear')h.act('chat_clear');
+    if(op==='style')h.act('chat_style','傲娇');
+    if(op==='endpoint')h.set({endpoint:'https://example.org/v1/chat/completions'});
+    if(op==='disabled')h.act('chat_toggle','0');
+    release(answer('[jump] stale response'));await done;
+    assert.equal(h.read('chat.history.length'),0);
+    assert(!JSON.stringify(h.panel()).includes('stale response'));
+    if(op==='endpoint'||op==='disabled')assert.equal(h.read('chat.session'),null);
+  }
+});
+test('chat handles authentication, timeout and malformed responses without exposing provider data',async()=>{
+  for (const response of [{ok:false,status:401},{ok:false,status:429},null,answer(''),answer({})]){
+    const h=connected(async()=>{if(!response)throw Error('session-fixture');return response});
+    await h.act('chat_send','hi');
+    assert(h.read('chat.error'));assert(!h.read('chat.pending'));
+    assert(!JSON.stringify(h.panel()).includes('session-fixture'));
+    if(response?.status===401)assert.equal(h.read('chat.session'),null);
+  }
+});
+
+function automatic(fetch,patch={}) {
+  const h=connected(fetch,{...aiSettings(),...patch,roam:'0',nap:'0',seek:'0',top:'0',effects:'0'});
+  h.act('chat_auto','1');h.act('chat_interval','5 分钟');
+  h.handlers.media({playing:true,title:'private song'});
+  h.handlers.hide();
+  return h;
+}
+const flushed=()=>new Promise(resolve=>setImmediate(resolve));
+test('proactive mode waits, notices playback, limits requests and can stay silent',async()=>{
+  const calls=[];
+  const h=automatic(async(url,req)=>{calls.push(JSON.parse(req.body));return answer(calls.length===1?'[heart] 一起听！':'[skip]')});
+  h.elapse(59990);assert.equal(calls.length,0);
+  h.elapse(1000);await flushed();assert.equal(calls.length,1);
+  const wire=JSON.stringify(calls[0]);
+  assert.match(wire,/戴着耳机听歌/);assert(!wire.includes('private song'));
+  assert.equal(h.read('chat.history[0].user'),null);
+  assert(h.layers.message.draw.at(-1).includes('一起听'));
+  h.elapse(298000);assert.equal(calls.length,1);
+  h.elapse(3000);await flushed();assert.equal(calls.length,2);
+  assert.equal(h.read('chat.history.length'),1);
+  h.handlers.show();h.act('chat_auto','0');h.handlers.hide();h.elapse(400000);
+  assert.equal(calls.length,2);
+});
+test('proactive requests pause during occlusion, sleep, fullscreen, quiet, idle, games and open panels',async()=>{
+  for(const mode of ['covered','nap','quiet','game','idle','saver','full','talk','panel']){
+    let calls=0;
+    const h=automatic(async()=>{calls++;return answer('[skip]')});
+    h.elapse(58000);
+    if(mode==='covered')h.handlers.space({...h.layout,windows:[{x:0,y:32,w:1600,h:968,id:'max'}]});
+    else if(mode==='panel')h.handlers.show();
+    else if(mode==='talk')h.set({talk:'0'});
+    else if(['idle','saver','full'].includes(mode))h.handlers.space({...h.layout,[mode]:true});
+    else h.act(mode);
+    h.elapse(4000);await flushed();
+    assert.equal(calls,0,mode);
+  }
+});
+test('disabling proactive mode discards in-flight results and a manual chat postpones it',async()=>{
+  let release,calls=0;
+  const h=automatic(async()=>{calls++;if(calls===1)return answer('在呢');return new Promise(resolve=>release=resolve)});
+  h.elapse(30000);h.handlers.show();await h.act('chat_send','在吗');h.handlers.hide();
+  h.elapse(299000);assert.equal(calls,1);
+  h.elapse(3000);assert.equal(calls,2);h.set({proactive:'0'});
+  release(answer('取消的搭话'));await flushed();
+  assert.equal(h.read('chat.history.length'),1);
+  assert.equal(h.read('chat.autoBusy'),false);
+  assert(!JSON.stringify(h.panel()).includes('取消的搭话'));
+});
+test('proactive errors suspend automatic requests and the explicit preview can retry',async()=>{
+  let calls=0;
+  const h=automatic(async()=>{if(++calls===1)throw Error('offline');return answer('[wave] hi')});
+  h.elapse(61000);await flushed();
+  assert(h.read('chat.error'));h.elapse(650000);assert.equal(calls,1);
+  h.handlers.show();await h.act('chat_now');
+  assert.equal(calls,2);assert.equal(h.read('chat.history[0].reply'),'hi');
 });

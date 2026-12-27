@@ -32,16 +32,16 @@ function Send-HostPacket($body) {
 function Send-PetEvent($name,$payload) {
     Send-HostPacket @{t='event';id='youtuan';name=$name;data=$payload}
 }
-function Read-PetUpdate([scriptblock]$when) {
+function Read-PetUpdate([scriptblock]$when,[string]$layer='kitten') {
     $timer=[Diagnostics.Stopwatch]::StartNew()
     while ($timer.ElapsedMilliseconds -lt 5000) {
         $task=$child.StandardOutput.ReadLineAsync()
         if (-not $task.Wait(5000) -or -not $task.Result) {throw 'No host response'}
         $msg=ConvertFrom-Json -InputObject $task.Result
         if ($msg.t -eq 'error') {throw $task.Result}
-        if ($msg.t -eq 'layer' -and $msg.name -eq 'kitten' -and (& $when $msg.v)) {return $msg.v}
+        if ($msg.t -eq 'layer' -and $msg.name -eq $layer -and (& $when $msg.v)) {return $msg.v}
     }
-    throw 'Timed out awaiting kitten'
+    throw "Timed out awaiting $layer"
 }
 function Get-TestBox($win) {
     $r=[PetCheckRect+R]::new()
@@ -66,10 +66,10 @@ try {
         $null=$win.Handle
     }
     $started=$child.Start()
-    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media')}
+    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media','net')}
     Send-Layout $windows
     $boot=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite *'}
-    if ($boot.w -ne 128) {throw 'Unexpected initial size'}
+    if ($boot.w -ne 128 -or $boot.level -ne 'desktop') {throw 'Unexpected initial layer'}
     Send-PetEvent 'act' @{act='game'}
     $seen=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite *'}
     $which=if ($seen.x -lt 805) {0} else {1}
@@ -87,6 +87,7 @@ try {
     Send-PetEvent 'layer' @{name='kitten';type='down';button=0;x=350;y=300}
     Send-PetEvent 'layer' @{name='kitten';type='move';button=0;x=640;y=290}
     $null=Read-PetUpdate {param($v) $v.x -eq 576 -and [Math]::Abs($v.y-276.8) -lt .1}
+    $null=Read-PetUpdate {param($v) $v.hit -eq $false -and $v.level -eq 'top'} 'held'
     Send-PetEvent 'layer' @{name='kitten';type='up';button=0;x=640;y=290}
     Send-PetEvent 'space' @{w=1800;h=1150;full=$true}
     $null=Read-PetUpdate {param($v) $v.w -eq 0}
@@ -103,13 +104,28 @@ try {
     $null=Read-PetUpdate {param($v) $v.w -eq 128 -and [Math]::Abs($v.y-1025.4) -lt .1}
     Send-PetEvent 'act' @{act='top'}
     $bar=Read-PetUpdate {param($v) $v.w -eq 28}
+    if ($bar.level -ne 'top') {throw 'Wrong level at top bar'}
     if ($bar.x -lt 347 -or $bar.x+28 -gt 1423 -or ($bar.x -lt 1012 -and $bar.x+28 -gt 788)) {throw 'Top bar collision'}
     $layout.bar.items=@(@{x=0;w=1700})
     Send-PetEvent 'space' $layout
     $null=Read-PetUpdate {param($v) $v.w -eq 128 -and [Math]::Abs($v.y-1025.4) -lt .1}
     Write-Output 'Dock edge, top bar visit and icon avoidance passed.'
+    # Keep the original HWND alive when a maximized rectangle covers its top edge.
+    $term=Get-TestBox $windows[1-$which]
+    $layout.windows=@($term)
+    Send-PetEvent 'space' $layout
+    Send-PetEvent 'act' @{act='perch'}
+    $null=Read-PetUpdate {param($v) [Math]::Abs($v.y-($term.y-121.6)) -lt .2}
+    $layout.windows=@($term,@{id='browser';x=0;y=34;w=1800;h=1116})
+    Send-PetEvent 'space' $layout
+    $null=Read-PetUpdate {param($v) $v.y -gt 930}
+    Send-PetEvent 'act' @{act='home'}
+    $layout.windows=@()
+    Send-PetEvent 'space' $layout
+    Write-Output 'Perch released while the covered HWND still exists.'
     Send-PetEvent 'media' @{playing=$true}
-    $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * cat6.png'}
+    $null=Read-PetUpdate {param($v) $v.level -eq 'desktop' -and $v.draw[0] -like 'sprite * cat6.png'}
+    $null=Read-PetUpdate {param($v) $v.level -eq 'desktop' -and $v.hit -eq $false -and $v.draw -like 'circle *'} 'effects'
     Send-PetEvent 'media' @{playing=$false}
     $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * 0 cat0.png'}
     Send-PetEvent 'layer' @{name='kitten';type='near';x=1392;y=1065}
