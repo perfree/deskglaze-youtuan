@@ -10,14 +10,15 @@ const screen = () => ({
   dock:{x:400,y:930,w:800,h:70,pos:0},
   windows:[{id:'a',x:210,y:240,w:425,h:370},{id:'b',x:890,y:350,w:435,h:315}]
 });
-function harness(layout=screen(), settings={}, fetch) {
-  let time=100000, timer=0, count=0, seed=8941;
-  const timers=new Map(), handlers={}, layers={}, storage=new Map();
+function harness(layout=screen(), settings={}, fetch, storage=new Map(), run, start=100000) {
+  let time=start, timer=0, count=0, seed=8941;
+  const timers=new Map(), handlers={}, layers={};
+  storage.remove=key=>storage.delete(key);
   const math=Object.create(Math);
   math.random=()=>((seed=seed*16807%2147483647)/2147483647);
   let panel=[];
   const desk={
-    lang:'zh',settings,storage,readText:read,bar(){},panel(v){panel=v},menu(){},
+    lang:'zh',settings,storage,run,readText:read,bar(){},panel(v){panel=v},menu(){},
     set(k,v){settings[k]=String(v);handlers.set(settings)},
     on:(name,f)=>{handlers[name]=f},
     layer(name,v) {
@@ -353,7 +354,7 @@ test('music notes move, and effects are transient, click-through, beneath window
 const aiSettings=()=>({ai:'1',model:'fixture',endpoint:'http://127.0.0.1:12345/v1/'});
 function connected(fetch,settings=aiSettings()) {
   const h=harness(screen(),settings,fetch);
-  h.handlers.show();h.act('page','聊天');h.act('chat_connect','session-fixture');
+  h.handlers.show();h.act('page','聊天');h.act('chat_once');h.act('chat_connect','session-fixture');
   return h;
 }
 const answer=content=>({ok:true,json:async()=>({choices:[{message:{content}}]})});
@@ -479,4 +480,116 @@ test('proactive errors suspend automatic requests and the explicit preview can r
   assert(h.read('chat.error'));h.elapse(650000);assert.equal(calls,1);
   h.handlers.show();await h.act('chat_now');
   assert.equal(calls,2);assert.equal(h.read('chat.history[0].reply'),'hi');
+});
+
+const ciphertext='A'.repeat(256);
+const persisted=()=>new Map([['aiConnection',{v:1,kind:'dpapi',site:'http://127.0.0.1:12345/v1/chat/completions',blob:ciphertext}]]);
+function boot(storage,run,fetch,extra={},start) {
+  const opts={...aiSettings(),proactive:'1',interval:'5',roam:0,seek:0,top:0,nap:0,effects:0,...extra};
+  const h=harness(screen(),opts,fetch,storage,run,start);
+  h.handlers.media({playing:true});
+  return h;
+}
+function openChat(h){h.handlers.show();h.act('page','聊天')}
+test('remembered DPAPI connection starts proactively without showing the panel; cooldown survives restart',async()=>{
+  const db=new Map(),commands=[],calls=[];
+  const run=async cmd=>{
+    commands.push(cmd);
+    return cmd.includes('-Mode Prompt')?'DPAPI:'+ciphertext:'KEY:fixture-secret';
+  };
+  const fetch=async(url,req)=>{calls.push([url,req.headers.Authorization]);return answer('来啦')};
+  const h=boot(db,run,fetch);
+  openChat(h);
+  await h.act('chat_secure');
+  assert.equal(db.get('aiConnection').blob,ciphertext);
+  assert(!JSON.stringify([...db]).includes('fixture-secret'));
+  assert.equal(commands.length,1);
+  const again=boot(db,run,fetch);
+  assert.equal(again.read('chat.session.kind'),'dpapi');
+  assert.equal(again.read('panelOpen'),false);
+  assert.equal(commands.length,1,'decryption deferred until request');
+  again.elapse(59900);assert.equal(calls.length,0);
+  again.elapse(1500);await flushed();
+  assert.deepEqual(calls,[['http://127.0.0.1:12345/v1/chat/completions','Bearer fixture-secret']]);
+  assert.equal(commands.length,2);
+  assert(!commands.join('').includes('fixture-secret'));
+  assert(!JSON.stringify([...db]).includes('fixture-secret'));
+  assert(!JSON.stringify(again.panel()).includes('fixture-secret'));
+  again.elapse(3000);
+  const next=boot(db,run,fetch,{},again.read('Date.now()')+1000);
+  next.elapse(61000);await flushed();
+  assert.equal(calls.length,1,'startup must not reset short-term rate limit');
+  next.elapse(241000);await flushed();
+  assert.equal(calls.length,2,'the next request resumes after cooldown');
+});
+test('keyless login resumes on its own; end, resume and forget have distinct effects',async()=>{
+  const db=new Map();let n=0;
+  const fetch=async(url,req)=>{n++;assert(!req.headers.Authorization);return answer('hi')};
+  const h=boot(db,undefined,fetch);
+  openChat(h);h.act('chat_anonymous');
+  assert.equal(db.get('aiConnection').kind,'anonymous');
+  const again=boot(db,undefined,fetch);
+  again.elapse(61000);await flushed();assert.equal(n,1);
+  openChat(again);again.act('chat_end');
+  const paused=boot(db,undefined,fetch);
+  assert.equal(paused.read('chat.session'),null);
+  paused.elapse(330000);await flushed();assert.equal(n,1);
+  openChat(paused);paused.act('chat_resume');assert(paused.read('chat.session'));
+  paused.act('chat_end');paused.act('chat_forget');assert.equal(db.size,0);
+  assert.equal(boot(db,undefined,fetch).read('chat.session'),null);
+});
+test('disabled AI, different provider and malformed records never unlock a key or send anything',async()=>{
+  let calls=0;
+  const db=persisted();
+  const action=()=>{calls++};
+  for(const opts of [{ai:0},{model:''},{endpoint:'https://example.org/v1/'},{endpoint:'http://localhost:12345/v1'}]){
+    const h=boot(db,action,action,opts);
+    h.elapse(64000);
+    assert.equal(h.read('chat.session'),null);
+  }
+  db.get('aiConnection').blob='not-valid-data';
+  const invalid=boot(db,action,action);
+  invalid.elapse(65000);
+  assert.equal(invalid.read('chat.session'),null);
+  assert.equal(calls,0);
+});
+test('bad DPAPI credentials pause reconnection, never fall back to an unauthenticated request',async()=>{
+  for(const result of ['FAILED','KEY:abc\ninjected','']){
+    const db=persisted();let n=0;
+    const h=boot(db,async()=>result,()=>n++);
+    h.elapse(61000);await flushed();
+    assert.equal(n,0);assert.equal(db.get('aiConnection').paused,true);
+    assert.match(h.read('chat.error'),/解密/);
+    assert.equal(boot(db,()=>n++,()=>n++).read('chat.session'),null);
+  }
+});
+test('a stale or cancelled key dialog cannot overwrite the previous connection',async()=>{
+  let finish;
+  const db=persisted(),h=boot(db,()=>new Promise(resolve=>finish=resolve));
+  openChat(h);
+  const one=h.act('chat_secure');finish('CANCEL');await one;
+  assert.equal(h.read('chat.session.kind'),'dpapi');
+  const two=h.act('chat_secure');h.set({endpoint:'https://example.org/v1'});
+  finish('DPAPI:'+'B'.repeat(256));await two;
+  assert.equal(db.get('aiConnection').blob,ciphertext);
+  assert.equal(h.read('chat.session'),null);
+});
+test('no stale request after switching endpoints or disabling automatic chat during unlock',async()=>{
+  for(const patch of [{endpoint:'https://example.org/new'},{ai:'0'},{proactive:'0'},{talk:'0'}]){
+    let finish,calls=0;
+    const h=boot(persisted(),()=>new Promise(resolve=>finish=resolve),()=>calls++);
+    h.elapse(61000);
+    h.set(patch);finish('KEY:fixture-secret');await flushed();
+    assert.equal(calls,0);
+  }
+});
+test('authorization failure persists a paused connection and temporary access stays memory-only',async()=>{
+  const db=persisted();
+  const h=boot(db,async()=>'KEY:fixture-secret',async()=>({status:401,ok:false}));
+  openChat(h);await h.act('chat_send','hello');
+  assert.equal(db.get('aiConnection').paused,true);
+  h.act('chat_once');h.act('chat_connect','another-fixture');
+  assert.equal(h.read('chat.session.token'),'another-fixture');
+  assert(!JSON.stringify([...db]).includes('another-fixture'));
+  assert.equal(boot(db).read('chat.session'),null);
 });

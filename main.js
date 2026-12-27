@@ -756,12 +756,12 @@ function controls() {
     ...shortcuts.map(([act,icon,zh,en])=>({tag:'cell',cols:4,act,icon,right:tr(zh,en)}))
   ];
 }
-// 聊天仅由用户手动发起。会话密钥和最近四轮对话只存在当前插件实例内。
+// 聊天和主动搭话分别授权。最近四轮对话和临时密钥只存在当前插件实例内。
 const styleIds=['gentle','playful','aloof','custom'];
 const styleLabels=[tr('温柔','Gentle'),tr('活泼','Playful'),tr('傲娇','Aloof'),tr('自定义','Custom')];
 const chat={
   session:null, history:[], pending:'', error:'', generation:0, server:'', voice:'',
-  schedule:'', next:Infinity, last:0, autoBusy:false, moment:null
+  schedule:'', next:Infinity, last:0, autoBusy:false, moment:null, prompting:false, temporary:false
 };
 const aiEnabled=()=>String(desk.settings.ai)==='1';
 const styleId=()=>styleIds.includes(desk.settings.style)?desk.settings.style:'gentle';
@@ -791,7 +791,7 @@ function autoReady() {
   return !occupied(cat) && fits(speech) && !occupied(speech);
 }
 function maybeInitiate() {
-  if (now<chat.next || panelOpen || chat.pending || chat.autoBusy || chat.error || chatProblem() || !autoReady()) return;
+  if (now<chat.next || panelOpen || chat.pending || chat.autoBusy || chat.prompting || chat.error || chatProblem() || !autoReady()) return;
   sendChat(null,true);
 }
 function openingPrompt() {
@@ -811,8 +811,84 @@ function endpoint() {
   if (match[1].toLowerCase()==='http' && !['127.0.0.1','localhost'].includes(match[2].toLowerCase())) return '';
   return base.endsWith('/chat/completions') ? base : base+'/chat/completions';
 }
+// 只持久化 DPAPI 密文或用户确认过的免密选择。恢复时不解密、不联网。
+// 完整接口 URL 同时用于匹配记录和 DPAPI 绑定。不同的服务无法复用密钥。
+const savedKey='aiConnection';
+const validBlob=b=>typeof b==='string' && b.length>=128 && b.length<=8192 &&
+  b.length%4===0 && /^[A-Za-z0-9+/]+={0,2}$/.test(b);
+function savedConnection() {
+  const c=desk.storage.get(savedKey,null);
+  if (!c || c.v!==1 || c.site!==endpoint() || !c.site) return null;
+  if (c.kind!=='anonymous' && !(c.kind==='dpapi' && validBlob(c.blob))) return null;
+  const record={v:1,site:c.site,kind:c.kind,paused:!!c.paused,last:Number(c.last)||0};
+  if (c.kind==='dpapi') record.blob=c.blob;
+  return record;
+}
+function writeConnection(c) {
+  try {
+    if (c) desk.storage.set(savedKey,c);
+    else desk.storage.remove(savedKey);
+    return true;
+  } catch {
+    chat.error=tr('本地保存失败，请检查存储空间。','Could not update local storage.');
+    return false;
+  }
+}
+function startConnection(c) {
+  clearChat(true);
+  chat.session=c;
+  const t=Date.now();
+  chat.last=Math.max(chat.last,Number.isFinite(c.last) ? Math.min(t,c.last) : 0);
+  planChat();
+}
+function rememberConnection(kind,blob) {
+  const c={v:1,site:endpoint(),kind,paused:false,last:chat.last};
+  if (kind==='dpapi') c.blob=blob;
+  if (writeConnection(c)) startConnection(c);
+}
+function pauseConnection() {
+  const c=chat.session?.kind && savedConnection();
+  clearChat(true);
+  if (c) writeConnection({...c,paused:true});
+}
+function credentialCommand(site,blob) {
+  // DeskGlaze 直接创建进程。只传校验过的地址和密文，命令行永远不含明文密钥。
+  if (!site || site!==endpoint() || (blob!==undefined && !validBlob(blob))) throw Error('Invalid binding');
+  const mode=blob===undefined?'Prompt':'Unlock';
+  const cmd='powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File ".\\vault.ps1" -Mode '+
+    mode+' -Site "'+site+'" -Language '+tr('zh','en');
+  return blob===undefined?cmd:cmd+' -Blob '+blob;
+}
+async function promptCredential() {
+  if (chat.prompting || chat.pending || chat.autoBusy || chatProblem()) return;
+  const site=endpoint(), generation=++chat.generation;
+  chat.prompting=true;
+  chat.error='';
+  panel(true);
+  try {
+    const raw=(await desk.run(credentialCommand(site),{timeout:60})).trim();
+    if (generation!==chat.generation || site!==endpoint()) return;
+    if (raw==='CANCEL') return;
+    const blob=raw.startsWith('DPAPI:') && raw.slice(6);
+    if (!validBlob(blob)) throw Error('Save failed');
+    rememberConnection('dpapi',blob);
+  } catch {
+    if (generation===chat.generation)
+      chat.error=tr('未能保存。请检查 Windows PowerShell 与脚本权限，或使用临时密钥。','Unable to save. Check Windows PowerShell or use a temporary key.');
+  } finally {
+    if (generation===chat.generation) chat.prompting=false;
+    panel(true);
+  }
+}
+async function unlockCredential(c) {
+  const raw=(await desk.run(credentialCommand(c.site,c.blob),{timeout:12})).trim();
+  if (!/^KEY:[\x21-\x7e]{1,2048}$/.test(raw)) throw Error('Cannot unlock');
+  return raw.slice(4);
+}
+
 function clearChat(disconnect) {
   chat.generation++;
+  chat.prompting=chat.temporary=false;
   chat.autoBusy=false;
   chat.moment=null;
   chat.pending=chat.error='';
@@ -824,7 +900,11 @@ function clearChat(disconnect) {
 function refreshChatConfig() {
   const server=JSON.stringify([aiEnabled(),endpoint(),modelName()]);
   const voice=JSON.stringify([styleId(),persona()]);
-  if (chat.server!==server || chat.voice!==voice) clearChat(chat.server!==server);
+  if (chat.server!==server) {
+    clearChat(true);
+    const saved=savedConnection();
+    if (aiEnabled() && modelName() && saved && !saved.paused) startConnection(saved);
+  } else if (chat.voice!==voice) clearChat(false);
   chat.server=server;
   chat.voice=voice;
   const schedule=[proactive(),interval(),enabled('talk')].join(',');
@@ -849,26 +929,39 @@ function chatPanel() {
     data.push({tag:'switch',act:'chat_auto',icon:'E823',text:tr('主动搭话','Start chats'),check:proactive()});
     if (proactive()) {
       data.push({tag:'select',act:'chat_interval',options:intervalLabels,value:intervalLabels[intervals.indexOf(interval())]},
-        info(enabled('talk') ? tr('进入聊天约 1 分钟后择机开口，调用可能计费。','May incur fees. First greeting after about 1 minute.')
+        info(enabled('talk') ? tr('已保存的连接重启后自动生效，调用可能计费。','Saved connections resume on startup. Fees may apply.')
           : tr('对话气泡已关，主动搭话暂停。','Enable speech bubbles to resume greetings.')));
     }
   }
   data.push({tag:'gap'});
+  const saved=savedConnection();
+  const hasSaved=!!desk.storage.get(savedKey,null);
+  const forget={tag:'row',icon:'E74D',act:'chat_forget',text:tr('删除本机保存的连接','Forget saved connection')};
   const problem=chatProblem();
   if (problem) return data.concat([
     {tag:'row',bold:true,icon:'E946',text:tr('和釉团聊聊天','Chat with Youtuan')},info(problem),
-    info(tr('仅在你发送时，把风格和对话发给指定服务。','Only sending a message shares your chat and style with the chosen service.'))
+    info(tr('手动发送或主动搭话时，会把对话和风格发给指定服务。','Messages and automatic greetings share chat and style with your provider.')),
+    ...(hasSaved?[forget]:[])
   ]);
+  if (chat.prompting) return data.concat([info(tr('请在 Windows 密钥窗口中确认。','Check the Windows key dialog.'))]);
   if (!chat.session) {
     data.push(
       {tag:'row',icon:'E72E',bold:true,text:tr('确认服务地址','Check your provider')},
       {tag:'text',size:12.5,text:endpoint()},
-      {tag:'text',size:12.5,text:tr('模型  ','Model  ')+modelName()},
-      info(tr('输入时密钥可见，仅本次加载有效。免密服务请留空。','Key visible while typing, kept for this session only. Leave empty if not required.')),
-      {tag:'input',icon:'E8D7',text:tr('临时 API 密钥（可选）','Session API key (optional)'),act:'chat_connect'},
-      {tag:'button',icon:'E8FB',text:tr('进入聊天','Start chat'),act:'chat_connect'},
-      info(tr('发送后，服务会收到风格、消息和最近四轮对话。','Sending shares your style, message and up to four prior turns.'))
+      {tag:'text',size:12.5,text:tr('模型  ','Model  ')+modelName()}
     );
+    if (chat.temporary) {
+      data.push(info(tr('输入时可见，重启后失效。留空提交可返回。','Visible while typing. Leave blank to go back.')),
+        {tag:'input',icon:'E8D7',text:tr('仅本次使用的 API 密钥','Temporary API key'),act:'chat_connect'},
+        {tag:'button',icon:'E8FB',text:tr('仅本次连接','Connect once'),act:'chat_connect'});
+    } else {
+      if (saved) data.push({tag:'row',icon:'E768',act:'chat_resume',text:tr('恢复已保存的连接','Resume saved connection')});
+      if (hasSaved && !saved) data.push(info(tr('已保存其他连接。重新保存将替换旧记录。','Saving will replace your previous connection.')));
+      data.push(info(tr('密钥由当前 Windows 账户加密。保存后自动重连。','Your Windows account protects the saved key. Reconnects on startup.')),
+        {tag:'button',icon:'E72E',text:tr('加密保存密钥','Save key'),act:'chat_secure'},
+        {tag:'button',icon:'E8FB',text:tr('免密连接','No key'),act:'chat_anonymous'},
+        {tag:'row',icon:'E8D7',text:tr('仅本次使用临时密钥','Use a temporary key'),act:'chat_once'});
+    }
   } else {
     const prev=chat.history[chat.history.length-1];
     if (chat.pending || prev?.user) data.push(
@@ -891,7 +984,13 @@ function chatPanel() {
     );
     if (proactive() && !chat.pending && !chat.autoBusy)
       data.push({tag:'row',icon:'E734',act:'chat_now',text:tr('让釉团先说一句','Ask Youtuan to start')});
+    if (!chat.pending && !chat.autoBusy) {
+      const current=chat.session.kind==='dpapi'?tr('密钥已加密 · 自动重连','Encrypted · auto reconnect'):
+        chat.session.kind==='anonymous'?tr('免密 · 自动重连','Keyless · auto reconnect'):tr('仅本次连接','Session only');
+      data.push({tag:'row',icon:'E72E',text:current,act:'chat_secure',right:tr('更换密钥','Set key')});
+    }
   }
+  if (hasSaved && !chat.session && !chat.temporary) data.push(forget);
   if (chat.error) data.push({tag:'text',size:12.5,text:chat.error});
   return data;
 }
@@ -934,12 +1033,23 @@ function chatAction(act,text='') {
   if (act==='chat_auto' && ['0','1'].includes(text)) return desk.set('proactive',text);
   if (act==='chat_interval' && intervalLabels.includes(text)) return desk.set('interval',String(intervals[intervalLabels.indexOf(text)]));
   if (act==='chat_style' && styleLabels.includes(text)) return desk.set('style',styleIds[styleLabels.indexOf(text)]);
-  if (act==='chat_clear' || act==='chat_end') clearChat(act==='chat_end');
+  if (act==='chat_forget') {
+    clearChat(true);
+    writeConnection(null);
+  } else if (act==='chat_end') pauseConnection();
+  else if (act==='chat_clear') clearChat(false);
   else if (chatProblem()) return;
-  else if (act==='chat_connect' && !chat.session) {
+  else if (act==='chat_secure') return promptCredential();
+  else if (act==='chat_resume' && !chat.session) {
+    const saved=savedConnection();
+    if (saved) rememberConnection(saved.kind,saved.blob);
+  } else if (act==='chat_anonymous' && !chat.session) rememberConnection('anonymous');
+  else if (act==='chat_once' && !chat.session) chat.temporary=true;
+  else if (act==='chat_connect' && !chat.session && chat.temporary) {
     const token=text.trim();
-    if (!/^[\x21-\x7e]{0,2048}$/.test(token)) chat.error=tr('请检查密钥格式。','Check the key format.');
-    else { chat.session={token}; chat.error=''; planChat(); }
+    if (!token) chat.temporary=false;
+    else if (!/^[\x21-\x7e]{1,2048}$/.test(token)) chat.error=tr('请检查密钥格式。','Check the key format.');
+    else startConnection({token});
   } else if (act==='chat_now' && proactive() && chat.session && !chat.pending && !chat.autoBusy) {
     return sendChat(null);
   } else if (act==='chat_send' && chat.session && !chat.pending && !chat.autoBusy && text.trim()) {
@@ -950,9 +1060,9 @@ function chatAction(act,text='') {
   panel(true);
 }
 async function sendChat(user,background=false) {
+  if (!chat.session || chat.prompting || chatProblem()) return;
   const generation=++chat.generation;
-  chat.last=Date.now();
-  planChat();
+  const connection=chat.session;
   const messages=[{role:'system',content:personality()}];
   for (const item of chat.history) {
     messages.push({role:'user',content:item.user||'请主动搭话。'});
@@ -960,18 +1070,39 @@ async function sendChat(user,background=false) {
   }
   messages.push({role:'user',content:user||openingPrompt()});
   const headers={'Content-Type':'application/json'};
-  if (chat.session.token) headers.Authorization='Bearer '+chat.session.token;
   chat.pending=user||'';
   chat.autoBusy=!user;
   chat.error='';
   panel(true);
   try {
+    if (connection.kind==='dpapi') {
+      let token;
+      try { token=await unlockCredential(connection); }
+      catch {
+        if (generation!==chat.generation) return;
+        pauseConnection();
+        chat.error=tr('无法解密，自动连接已暂停。请用原 Windows 账户重试或重新保存。','Cannot unlock. Retry with the original Windows account or replace the key.');
+        panel(true);
+        return;
+      }
+      if (generation!==chat.generation || connection.site!==endpoint()) return;
+      if (background && (panelOpen || !autoReady())) {
+        chat.autoBusy=false;
+        planChat();
+        panel(true);
+        return;
+      }
+      headers.Authorization='Bearer '+token;
+    } else if (connection.token) headers.Authorization='Bearer '+connection.token;
+    chat.last=Date.now();
+    planChat();
+    if (connection.kind && proactive()) writeConnection({...connection,last:chat.last});
     const result=await fetch(endpoint(),{method:'POST',headers,
       body:JSON.stringify({model:modelName(),messages,stream:false,max_tokens:180})});
     if (generation!==chat.generation) return;
     if (!result.ok) {
       if (result.status===401 || result.status===403) {
-        clearChat(true);
+        pauseConnection();
         chat.error=tr('认证失败，请重新输入密钥。','Authentication failed. Check your key.');
       } else chat.error=tr('请求失败，请检查模型和接口。','Check your model and endpoint.')+' HTTP '+Number(result.status);
     } else {

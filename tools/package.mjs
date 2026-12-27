@@ -6,7 +6,7 @@ import { crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
 const ID = 'youtuan';
-const FILES = ['plugin.ini', 'main.js', 'clips.json', 'LICENSE.txt', ...Array.from({ length: 7 }, (_, n) => 'cat'+n+'.png')];
+const FILES = ['plugin.ini', 'main.js', 'vault.ps1', 'clips.json', 'LICENSE.txt', ...Array.from({ length: 7 }, (_, n) => 'cat'+n+'.png')];
 const PICS = ['icon.png', 'preview.jpg', 'preview.png'];
 
 const root = path.resolve(import.meta.dirname, '..'), out = path.join(root, 'dist'), errs = [], bad = (c, m) => { if (c) errs.push(m); };

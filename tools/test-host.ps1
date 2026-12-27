@@ -66,7 +66,7 @@ try {
         $null=$win.Handle
     }
     $started=$child.Start()
-    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media','net')}
+    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media','net','run')}
     Send-Layout $windows
     $boot=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite *'}
     if ($boot.w -ne 128 -or $boot.level -ne 'desktop') {throw 'Unexpected initial layer'}
