@@ -271,7 +271,8 @@ test('panel uses six illustrated cards, four icon shortcuts and native settings'
   for(const c of cells) assert(c.icon && c.cols===4 && c.right.length<5);
   h.act('page','偏好设置');
   const switches=h.panel().filter(e=>e.tag==='switch');
-  assert.equal(switches.length,9);
+  assert.equal(switches.length,10);
+  assert(switches.some(e=>e.act==='pref_dockplay'));
   for(const e of switches)assert(e.icon && e.text.length<13);
   h.act('pref_top','0');h.act('size','152');h.act('energy','活泼');
   assert.deepEqual(settings,{top:'0',size:'152',energy:'1.6'});
@@ -798,6 +799,156 @@ test('switching energy to lively gives immediate feedback without waking a sleep
   const h=harness();h.set({energy:1.6});assert.equal(h.read('action'),'jump');
   h.act('nap');h.elapse(3000);h.set({energy:1});h.set({energy:1.6});
   assert.equal(h.read('action'),'sleep');
+});
+
+test('sleep request really sleeps during playback until the user wakes the pet',async()=>{
+  let request;
+  const h=bedside(async()=>'{"action":"send","text":"去睡觉"}',async(url,r)=>{
+    request=JSON.parse(r.body);return answer('[wave] 晚安啦！');
+  });
+  h.handlers.media({playing:true});h.click();await flushed();
+  assert.match(request.messages[0].content,/\[sleep\]/);
+  assert.equal(h.read('state'),'doze');assert.equal(h.read('napKind'),'manual');
+  h.elapse(93000);assert.equal(h.read('state'),'sleep');
+  h.click();assert.equal(h.read('state'),'wake');h.elapse(3200);assert.equal(h.read('state'),'listen');
+});
+test('a model can interpret indirect requests, and exact games work even without a model tag',async()=>{
+  for(const [msg,response,check] of [
+    ['找个只有半张脸露在外面的地方让我找你','[seek] 猜猜我在哪儿','game.manual && state==="show"'],
+    ['釉团，去捉迷藏吧！','好呀','game.round===1'],
+    ['请你趴在窗口上看风景','[perch] 收到','!!perch'],
+    ['你要不要运动一下','[run] 冲呀','state==="run"'],
+    ['去抓蝴蝶','[butterfly] 来啦','!!chase'],
+    ['去和Dock栏图标玩耍','好呀','!!dockTrip'],
+    ['来段音乐','[listen] 好哦','action==="listen"']
+  ]){
+    const h=connected(async()=>answer(response));await h.act('chat_send',msg);
+    assert(h.read(check),msg);assert(!h.read('chat.history.at(-1).reply').startsWith('['));
+    if(h.read('game')){h.elapse(850);h.click();assert.equal(h.read('game.score'),1);}
+  }
+});
+test('negation, a user going to bed, untrusted tags and disabled action control never start a game or nap',async()=>{
+  for(const [m,r] of [['不要睡觉','[sleep] 好'],['我要睡觉了','[sleep] 晚安'],['别躲起来','[seek] 好'],
+    ['你好','[sleep][seek] 试试'],['你好','[constructor] no'],['你好','[open] calc.exe'],['你好','[sleep;open] no']]){
+    const h=connected(async()=>answer(r));await h.act('chat_send',m);
+    assert(!h.read('game || sleepy()'));assert.deepEqual(h.opened,[]);
+  }
+  const h=connected(async()=>answer('[seek] 好'));h.act('chat_actions','0');
+  await h.act('chat_send','去捉迷藏');assert.equal(h.read('game'),null);
+});
+test('a late model decision cannot undo a drag, menu action, dismissal or full screen',async()=>{
+  for(const mode of ['drag','nap','close','full','off']){
+    let resolve;const h=connected(()=>new Promise(r=>resolve=r));
+    const done=h.act('chat_send','去捉迷藏');
+    if(mode==='drag'){drag(h,400,420);h.elapse(2000)}
+    if(mode==='nap')h.act('nap');
+    if(mode==='close')tapBubble(h,'close');
+    if(mode==='full'){h.handlers.space({...h.layout,full:true});h.handlers.space(h.layout)}
+    if(mode==='off')h.act('chat_actions','0');
+    resolve(answer('[seek] 来捉我！'));await done;
+    assert.equal(h.read('game'),null,mode);
+    if(mode==='nap')assert(h.read('sleepy()'));
+  }
+});
+test('autonomy without proactive speech sends no chat history, never opens input, and naps are short',async()=>{
+  const requests=[];
+  const h=bedside(async()=>{throw Error('unexpected input')},async(url,req)=>{
+    requests.push(JSON.parse(req.body));return answer(requests.length===1?'收到':'[sleep] 不应出现的台词');
+  },{nap:1,talk:0,interval:'5'});
+  openChat(h);await h.act('chat_send','private conversation');h.act('chat_autonomy','1');
+  h.handlers.hide();h.elapse(299000);assert.equal(requests.length,1);
+  h.elapse(2500);await flushed();assert.equal(requests.length,2);
+  assert.equal(requests[1].messages.length,2);assert(!JSON.stringify(requests[1]).includes('private conversation'));
+  assert.equal(h.read('napKind'),'ai');assert.equal(h.read('chat.history.length'),1);
+  assert.equal(h.layers.message,undefined);assert.deepEqual(h.opened,[]);
+  h.elapse(3300);assert.equal(h.read('state'),'sleep');
+  h.set({nap:0});h.elapse(3300);assert(!h.read('sleepy()'));
+});
+test('autonomy and greetings share a single scheduled request and a single cooldown',async()=>{
+  let calls=0;
+  const h=bedside(null,async()=>{calls++;return answer('[run] 一起跑跑吧')},{autonomy:'1',proactive:'1',interval:'5',roam:1});
+  h.handlers.media({playing:true});h.elapse(61000);await flushed();
+  assert.equal(calls,1);assert.equal(h.read('state'),'run');
+  assert.equal(h.read('chat.history.at(-1).reply'),'一起跑跑吧');
+  h.elapse(290000);await flushed();assert.equal(calls,1);
+  h.elapse(12000);await flushed();assert.equal(calls,2);
+});
+test('independent decisions respect switches, interrupted requests, and fresh local availability',async()=>{
+  for(const mode of ['off','disabled','cover','panel','quiet','full','skip','inactive']){
+    let resolve,n=0;
+    const h=bedside(null,()=>{n++;return new Promise(r=>resolve=r)},{autonomy:'1',seek:1});
+    h.handlers.media({playing:true});h.elapse(61000);assert.equal(n,1);
+    if(mode==='off')h.set({autonomy:'0'});
+    if(mode==='disabled')h.set({seek:0});
+    if(mode==='cover')h.handlers.space({...h.layout,windows:[{id:'w',x:0,y:0,w:1600,h:1000}]});
+    if(mode==='panel')h.handlers.show();
+    if(mode==='quiet')h.act('quiet');
+    if(mode==='full')h.handlers.space({...h.layout,full:true});
+    if(mode==='inactive')h.handlers.space({...h.layout,idle:true});
+    resolve(answer(mode==='skip'?'[skip]':'[seek]'));await flushed();
+    assert(!h.read('game || chat.autoBusy'),mode);assert.equal(h.read('chat.history.length'),0);
+  }
+});
+test('Dock excursion runs in from either side, hops onto the rim and plays without hitting the Dock',()=>{
+  for(const start of [259,800,1340]){
+    const h=harness(screen(),{size:72,energy:1.6,top:0,seek:0});
+    h.read('sit(null,'+start+');relax();tick()');h.act('dockplay');
+    assert(h.read('dockTrip'));const seen=new Set();
+    for(let i=0;i<380 && h.read('dockTrip');i++){
+      const phase=h.read('dockTrip.phase');seen.add(phase);
+      if(['tap','catch','peek'].includes(phase)){
+        const b=h.layers.yarn,k=h.layers.kitten;
+        assert(b);assert.equal(b.level,'desktop');assert.equal(b.hit,false);
+        assert(b.y+b.h<=930);assert(k.y+k.h<=930);
+      }
+      h.elapse(35);
+    }
+    if(start!==800)assert(seen.has('hop'));
+    for(const s of ['approach','tap','catch','peek'])assert(seen.has(s),s);
+    assert.equal(h.layers.yarn,undefined);assert.equal(h.read('dockTrip'),null);
+  }
+});
+test('Dock play follows a nearby pointer target and cancels on layout changes or disabled play',()=>{
+  for(const mode of ['gone','moved','off','drag','full','covered']){
+    const h=harness(screen(),{size:72,top:0,seek:0});
+    h.read('sit(null,650);relax();tick()');
+    h.event('near',714,951);h.act('dockplay');assert.equal(h.read('dockTrip.to'),714);
+    h.elapse(1050);assert(h.layers.yarn);
+    if(mode==='gone')h.handlers.space({...h.layout,dock:null});
+    if(mode==='moved')h.handlers.space({...h.layout,dock:{...h.layout.dock,y:900}});
+    if(mode==='off')h.set({dockplay:0});
+    if(mode==='full')h.handlers.space({...h.layout,full:true});
+    if(mode==='covered')h.handlers.space({...h.layout,windows:[{x:40,y:30,w:1500,h:970}]});
+    if(mode==='drag')drag(h,420,650);
+    assert.equal(h.read('dockTrip'),null,mode);assert(!h.layers.yarn);
+  }
+});
+test('a click can start chatting immediately while an automatic decision is in flight',async()=>{
+  let resolve,opened=0;
+  const h=bedside(async()=>{opened++;return '{"action":"cancel"}'},()=>new Promise(r=>resolve=r),
+    {autonomy:1,seek:1});
+  h.handlers.media({playing:true});h.elapse(61000);assert(h.read('chat.autoBusy'));
+  h.click();await flushed();assert.equal(opened,1);
+  resolve(answer('[seek]'));await flushed();assert(!h.read('game || chat.autoBusy'));
+});
+test('manual commands switch activities, unavailable windows return a real explanation',async()=>{
+  const h=connected(async()=>answer('好呀'));
+  await h.act('chat_send','去睡觉');h.elapse(4000);assert(h.read('sleepy()'));
+  await h.act('chat_send','去捉迷藏');assert(h.read('game.manual'));
+  await h.act('chat_send','去睡觉');assert(h.read('sleepy() && !game'));
+  h.handlers.space({...h.layout,windows:[]});
+  await h.act('chat_send','去捉迷藏');
+  assert.equal(h.read('game'),null);assert.match(h.read('chat.history.at(-1).reply'),/窗沿/);
+});
+test('regular Dock visits do not require AI and can be disabled independently',()=>{
+  for(const dockplay of [1,0]) {
+    const h=harness(screen(),{size:72,roam:1,top:0,nap:0,seek:0,dockplay});
+    h.read('nextDock=now;relax(2000);tick()');
+    assert.equal(h.read('dockTrip'),null,'wait for the greeting to finish');
+    h.elapse(2200);
+    assert.equal(!!h.read('dockTrip'),!!dockplay);
+    assert.equal(h.read('chat.next'),Infinity);
+  }
 });
 test('pointer play respects cooldown, settings, windows, chat, battery and existing quiet mode',()=>{
   for(const why of ['roam','pointer','saver','idle','quiet','cover','normal','chat']){
