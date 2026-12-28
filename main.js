@@ -1,4 +1,4 @@
-// 釉团 · DeskGlaze API 5。所有坐标均为主屏逻辑像素。
+// 釉团 · DeskGlaze API 8。所有坐标均为所在那块屏的逻辑像素。
 // 精灵的锚点按原始 320 格计算。4×4 图集中的帧已处理好方向和窗口裁切。
 'use strict';
 const clips = JSON.parse(desk.readText('clips.json'));
@@ -23,6 +23,26 @@ function frameAt(clip, elapsed) {
 }
 
 let screen = null, now = Date.now(), tickId, size = 128, x = 0, y = 0;
+// here 是现在所在的屏；wanted 是主人放它去的屏，空的是主位。那块屏拔掉时先回主位，插上再过去。
+let world = null, here = '', wanted = String(desk.storage.get('screen','') || ''), kept = wanted;
+const paint = (name,v) => desk.layer(name, v && here ? {...v,screen:here} : v);
+const screenOf = id => (world?.screens || []).find(s=>s.id===id);
+function settle(s) {
+  world = s;
+  const one = screenOf(wanted) || (s.screens || []).find(v=>v.home);
+  here = one?.id || '';
+  screen = one || s;
+}
+// 拖到了另一块屏。那边正全屏就不过去，留在原来的屏边上。
+function cross(id) {
+  const to = screenOf(id);
+  if (!to || to.full) return false;
+  wanted = to.home ? '' : id;
+  settle(world);
+  size = desktopSize();
+  layoutRevision++;
+  return true;
+}
 let state = 'rest', action = 'idle', began = now, end = now, bubble = null;
 let perch = null, game = null, grab = null, movement = null, lastPic = '', lastPos = '';
 let hits = Number(desk.storage.get('found', 0)) || 0;
@@ -57,7 +77,7 @@ function hush() {
     // 输入框没有键盘焦点变化时，拖拽、全屏或窗口遮挡也必须能撤销它。
     desk.run(dialogCommand+'-SessionId '+editor.sessionId+' -Close',{timeout:4}).catch(()=>{});
   }
-  if (bubble) desk.layer('message',null);
+  if (bubble) paint('message',null);
   bubble = null;
 }
 function erase() {
@@ -65,9 +85,9 @@ function erase() {
   hideYarn();
   chase=null;
   hideButterfly();
-  if (held) { desk.layer('held',null); held=false; }
+  if (held) { paint('held',null); held=false; }
   clearEffects();
-  if (lastPic) desk.layer('kitten',{w:0,h:0,draw:[]});
+  if (lastPic) paint('kitten',{w:0,h:0,draw:[]});
   lastPic = lastPos = '';
   hush();
 }
@@ -508,7 +528,7 @@ function dockStep(t) {
   dockTrip=t;
 }
 function hideYarn() {
-  if (yarnVisible) desk.layer('yarn',null);
+  if (yarnVisible) paint('yarn',null);
   yarnVisible=false;
 }
 function drawYarn() {
@@ -529,7 +549,7 @@ function drawYarn() {
   const draw=['circle 10 10 9 #AC5063','circle 10 10 7.6 #FF8894',
     'line '+(10-dx)+' '+(10-dy)+' '+(10+dx)+' '+(10+dy)+' 2 #FFD7BD',
     'circle 7 6 2 #FFF5E7'];
-  desk.layer('yarn',{...box,hit:false,level:'desktop',draw});
+  paint('yarn',{...box,hit:false,level:'desktop',draw});
   yarnVisible=true;
   return 40;
 }
@@ -603,7 +623,7 @@ function continueChase() {
 }
 let butterflyVisible=false, butterflyFrame=-1;
 function hideButterfly() {
-  if (butterflyVisible) desk.layer('butterfly',null);
+  if (butterflyVisible) paint('butterfly',null);
   butterflyVisible=false;
   butterflyFrame=-1;
 }
@@ -634,7 +654,7 @@ function drawButterfly() {
   draw.push('line 26 '+rounded(26-unit*.28)+' 26 '+rounded(26+unit*.32)+' '+rounded(unit*.16)+' #72465B');
   dot(0,-.29,.136,'#72465B');
   dot(-chase.dir*.98,.48,.05+.06*wing,'#FFAA38');
-  desk.layer('butterfly',{...box,hit:false,level:'desktop',draw});
+  paint('butterfly',{...box,hit:false,level:'desktop',draw});
   butterflyFrame=frame; butterflyVisible=true;
   return 40-t%40;
 }
@@ -793,7 +813,7 @@ function updateLayout() {
 // 独立的鼠标穿透层。动效与精灵共用时钟，限制刷新率，按屏幕空间选择飘动方向。
 let effectKey='', heartsUntil=0;
 function clearEffects() {
-  if (effectKey) desk.layer('effects',null);
+  if (effectKey) paint('effects',null);
   effectKey='';
 }
 function drawEffects(left,top) {
@@ -806,7 +826,7 @@ function drawEffects(left,top) {
   }
   const interval=kind==='sleep'?150:80;
   const frame=Math.floor(now/interval), delay=interval-now%interval;
-  const key=[kind,frame,left,top,size].join('/');
+  const key=[kind,frame,here,left,top,size].join('/');
   if (effectKey===key) return delay;
   const n=kind==='spark'?5:kind==='sleep'?2:3;
   const period=kind==='sleep'?3200:kind==='music'?2040:1370;
@@ -845,7 +865,7 @@ function drawEffects(left,top) {
     }
   }
   if (draw.length) {
-    desk.layer('effects',{x:ox,y:oy,w,h,level:'desktop',hit:false,draw});
+    paint('effects',{x:ox,y:oy,w,h,level:'desktop',hit:false,draw});
     effectKey=key;
   } else clearEffects();
   return delay;
@@ -978,11 +998,11 @@ function drawSpeech() {
   }
   const p=b.box, dots=b.wait?Math.floor(now/260)%3:0;
   const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b].join('/');
-  const pos=p.x+','+p.y;
+  const pos=here+','+p.x+','+p.y;
   if (b.key!==key || b.pos!==pos) {
     const patch={x:p.x,y:p.y};
     if (b.key!==key) Object.assign(patch,{w:p.w,h:p.h,hit:true,level:'desktop',draw:comicInk(b,p,dots)});
-    desk.layer('message',patch);
+    paint('message',patch);
     b.key=key; b.pos=pos;
   }
   if (b.hover && !b.wait) b.until=Math.max(b.until,now+4000);
@@ -1087,16 +1107,16 @@ function draw() {
   const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*(lively()&&!visit?2.8:.8)) : 0;
   // 趴在底板上时裁掉底边，图标区域始终接收鼠标。
   const visibleH=dockTrip && screen.dock && y<=screen.dock.y ? clamp(Math.floor(screen.dock.y-top),1,size) : size;
-  const pos = left+','+top, pic = [size,frame.id,near,level,carrying,visibleH].join('/');
-  if (held && !carrying) { desk.layer('held',null); held=false; }
+  const pos = here+','+left+','+top, pic = [size,frame.id,near,level,carrying,visibleH].join('/');
+  if (held && !carrying) { paint('held',null); held=false; }
   if (pic!==lastPic || pos!==lastPos) {
     const patch = {x:left,y:top};
     if (pic!==lastPic) Object.assign(patch,{w:size,h:visibleH,hit:true,near,level,draw:[sprite(carrying?45:frame.id,0,0,size)]});
-    desk.layer('kitten',patch);
+    paint('kitten',patch);
     if (carrying) {
       const overlay={x:left,y:top};
       if (pic!==lastPic) Object.assign(overlay,{w:size,h:size,hit:false,level:'top',draw:[sprite(frame.id,0,0,size)]});
-      desk.layer('held',overlay);
+      paint('held',overlay);
       held=true;
     }
     lastPos=pos; lastPic=pic;
@@ -1763,8 +1783,11 @@ desk.on('media', e=>{
 desk.on('space', s=>{
   now = Date.now();
   layoutRevision++;
-  const initial = !screen, wasFull = screen?.full, oldIdle=screen?.idle;
-  screen=s;
+  const initial = !screen, wasFull = screen?.full, oldIdle=screen?.idle, was=here;
+  settle(s);
+  s=screen;
+  // 所在的屏拔掉或插回来了，不是主人拖的
+  const moved = !initial && was!==here;
   if (s.full) {
     interaction++;
     clearTimeout(tickId);
@@ -1774,7 +1797,8 @@ desk.on('space', s=>{
     return;
   }
   if (initial) x=s.w*.76;
-  if (wasFull && (game || state==='pickup' || state==='drag' || state==='fall')) home();
+  if (moved) home();
+  else if (wasFull && (game || state==='pickup' || state==='drag' || state==='fall')) home();
   updateLayout();
   if (oldIdle && !s.idle && sleepy() && napKind==='idle' && !s.saver) wake();
   if (s.idle && !oldIdle && game && !game.manual) home();
@@ -1797,6 +1821,17 @@ desk.on('layer', e=>{
     return;
   }
   if (e.button!==0) return;
+  // 拖过屏幕边缘时，鼠标在哪块屏就按哪块屏算；过不去就停在边上。
+  let px=e.x, py=e.y;
+  if (e.over) {
+    if (e.over.screen!==here && grab?.moved) cross(e.over.screen);
+    if (e.over.screen===here) { px=e.over.x; py=e.over.y; }
+    else if (e.screen!==here) {
+      // 刚换过屏，这一条还是按旧屏算的
+      if (e.type!=='up') return;
+      px=x; py=y;
+    }
+  }
   if (e.type==='down') {
     interaction++;
     if (chat.autoBusy) {
@@ -1820,18 +1855,19 @@ desk.on('layer', e=>{
       animate('pickup','pickup');
       say('飞起来啦！','Wheee!',1200);
     }
-    x=clamp(e.x,size*.38,screen.w-size*.43);
+    x=clamp(px,size*.38,screen.w-size*.43);
     const island=screen.island;
     const avoid = island && x+size*.43>island.x && x-size*.38<island.x+island.w;
     const top=Math.max(area().t,avoid?island.y+island.h:0);
-    y=clamp(e.y,top+size*.105,screen.h-size*.84);
+    y=clamp(py,top+size*.105,screen.h-size*.84);
   } else if (e.type==='up' && grab) {
     const moved=grab.moved;
     const click=Math.hypot(e.x-grab.x,e.y-grab.y)<5;
     grab=null;
     if (moved) {
+      if (wanted!==kept) desk.storage.set('screen',kept=wanted);
       const b=screen.bar;
-      if (!(b && e.y<=b.y+b.h+3 && goTop(true,e.x))) drop(x,y);
+      if (!(b && py<=b.y+b.h+3 && goTop(true,px))) drop(x,y);
     }
     else if (click && state!=='fall') {
       if (state==='hop') sit(null,x);

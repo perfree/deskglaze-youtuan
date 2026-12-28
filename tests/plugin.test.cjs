@@ -964,3 +964,52 @@ test('pointer play respects cooldown, settings, windows, chat, battery and exist
     assert.equal(h.read('chase'),null,why);
   }
 });
+// 两块屏：主位 1600×1000，左边一块 1280×720。
+const twin=(patch={})=>{
+  const main=screen();
+  return {...main,...patch.top,screens:[{...main,id:'aa',home:true,left:0,top:0},
+    ...(patch.gone?[]:[{id:'bb',home:false,left:-1280,top:0,w:1280,h:720,scale:1,windows:[],...patch.side}])]};
+};
+const over=(h,type,frame,x,y,at)=>h.handlers.layer({name:'kitten',type,x,y,button:0,screen:frame,over:at||{screen:frame,x,y}});
+test('dragging carries the pet to another screen, where it lives and is remembered',()=>{
+  const h=harness(twin());
+  assert.equal(h.layers.kitten.screen,'aa');
+  over(h,'down','aa',800,500);over(h,'move','aa',700,500);
+  over(h,'move','aa',-200,400,{screen:'bb',x:980,y:300});
+  assert.equal(h.read('here'),'bb');
+  assert.equal(h.layers.kitten.screen,'bb');assert.equal(h.layers.held.screen,'bb');
+  assert.equal(h.read('x'),980);
+  // 换屏前就在路上的旧消息：以 over 为准
+  over(h,'move','aa',-300,400,{screen:'bb',x:880,y:300});assert.equal(h.read('x'),880);
+  over(h,'up','bb',880,300);h.elapse(1500);
+  assert.equal(h.read('y'),717);assert.equal(h.layers.held,undefined);
+  assert.equal(h.storage.get('screen'),'bb');
+  for(let i=0;i<40;i++){h.elapse(1500);assert(h.read('x')>0 && h.read('x')<1280);assert.equal(h.layers.kitten.screen,'bb')}
+  // 重新载入后还在那块屏
+  assert.equal(harness(twin(),{},undefined,h.storage).layers.kitten.screen,'bb');
+  // 拖回主位
+  over(h,'down','bb',600,650);over(h,'move','bb',700,600);
+  over(h,'move','bb',1500,600,{screen:'aa',x:220,y:600});over(h,'up','aa',220,600);
+  assert.equal(h.layers.kitten.screen,'aa');assert.equal(h.storage.get('screen'),'');
+});
+test('unplugging returns the pet home, and plugging in again takes it back',()=>{
+  const h=harness(twin(),{},undefined,new Map([['screen','bb']]));
+  assert.equal(h.layers.kitten.screen,'bb');
+  h.handlers.space(twin({gone:true}));h.elapse(300);
+  assert.equal(h.layers.kitten.screen,'aa');assert.equal(h.storage.get('screen'),'bb');
+  h.handlers.space(twin());h.elapse(300);
+  assert.equal(h.layers.kitten.screen,'bb');assert(h.read('x')<1280);
+});
+test('only full screen on its own screen hides the pet, and it is not dragged onto a full one',()=>{
+  const h=harness(twin(),{},undefined,new Map([['screen','bb']]));
+  h.handlers.space(twin({top:{full:true}}));h.elapse(300);
+  assert(h.layers.kitten.w>0);
+  h.handlers.space(twin({side:{full:true}}));
+  assert.equal(h.layers.kitten.w,0);
+  const g=harness(twin({side:{full:true}}));
+  over(g,'down','aa',800,500);over(g,'move','aa',700,500);
+  over(g,'move','aa',-200,400,{screen:'bb',x:980,y:300});
+  assert.equal(g.read('here'),'aa');assert(g.read('x')>0 && g.read('x')<100);
+  over(g,'up','aa',-200,400,{screen:'bb',x:980,y:300});g.elapse(1500);
+  assert.equal(g.layers.kitten.screen,'aa');
+});
