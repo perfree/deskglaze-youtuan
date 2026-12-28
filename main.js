@@ -9,6 +9,7 @@ const random = (a, b) => a + Math.random() * (b-a);
 const pick = xs => xs[Math.floor(random(0, xs.length))];
 const enabled = key => String(desk.settings[key] ?? 1) !== '0';
 const energy = () => clamp(+desk.settings.energy || 1, 0.5, 1.8);
+const lively = () => energy()>=1.35;
 const rounded = x => Math.round(x * 10) / 10;
 const sprite = (id, x, y, size) => ['sprite',x,y,size,size,4,4,id%16,'cat'+Math.floor(id/16)+'.png'].join(' ');
 const intersects = (a,b) => a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h;
@@ -31,15 +32,18 @@ let napUntil = 0, napKind = '';
 let visit=null, nextVisit=now+random(22000,40000)/energy(), playing=false;
 let gaze=null, nextStroke=0, nextWheel=0;
 let held=false;
+let chase=null, nextHunt=now+6800, nextPounce=0, nextDance=0, lastTrick='';
+let previousEnergy=energy();
 
 function animate(mode, key, duration = clips[key].ms) {
+  chase=null;
   state = mode;
   action = key;
   began = now;
   end = now + duration;
   movement = null;
 }
-function relax(ms = random(2500,5600)/energy()) {
+function relax(ms = lively()?random(720,1950):random(2500,5600)/energy()) {
   animate('rest','idle',ms);
 }
 function say(zh,en,ms=1700) {
@@ -56,6 +60,8 @@ function hush() {
   bubble = null;
 }
 function erase() {
+  chase=null;
+  hideButterfly();
   if (held) { desk.layer('held',null); held=false; }
   clearEffects();
   if (lastPic) desk.layer('kitten',{w:0,h:0,draw:[]});
@@ -335,6 +341,7 @@ function nextWindow() {
 // media 只使用宿主的播放布尔值。听歌按美术帧时长循环，无需音频采样。
 function listening() { return playing && enabled('listen') && !quiet && !screen.saver; }
 function startMusic() {
+  nextDance=now+random(4200,8800);
   animate('listen','listen',Infinity);
 }
 function autoMusic() {
@@ -343,10 +350,20 @@ function autoMusic() {
     if (state==='listen') relax();
     return;
   }
+  if (lively() && state==='listen' && !visit && !screen.idle && !bubble?.chat && now>=nextHunt &&
+      enabled('effects') && enabled('roam')) {
+    nextHunt=now+random(24500,38500);
+    if (beginChase()) return;
+  }
+  if (lively() && state==='listen' && now>=nextDance && !visit && !screen.idle && !bubble?.chat) {
+    animate('emote','groove');
+    if (Math.random()<.35) heartsUntil=now+850;
+    return;
+  }
   if (state==='rest' || (sleepy() && napKind!=='manual') || state==='greeting') startMusic();
 }
 function pointerEvent(e) {
-  if (!enabled('pointer') || grab || game || quiet || sleepy()) return;
+  if (!enabled('pointer') || grab || game || quiet || sleepy() || bubble?.chat || screen.saver || screen.idle) return;
   if (e.type==='far') { gaze=null; return; }
   // near 是矩形距离事件，即便鼠标在另一个窗口内也会发过来。
   if (e.type==='near' && !visit && occupied({x:e.x,y:e.y,w:1,h:1})) { gaze=null; return; }
@@ -358,7 +375,7 @@ function pointerEvent(e) {
     return;
   }
   if (e.type!=='near' || !Number.isFinite(e.x) || !Number.isFinite(e.y)) return;
-  if (!['rest','listen','preview'].includes(state)) return;
+  if (!['rest','listen','preview'].includes(state) && !(lively() && state==='emote' && !chase && action!=='jump')) return;
   const dx=(e.x-x)/size, dy=(y-e.y)/size;
   const had=gaze && now-gaze.at<750;
   const onHead=dx>-.36 && dx<.32 && dy>.36 && dy<.90;
@@ -368,14 +385,24 @@ function pointerEvent(e) {
     side=Math.sign(dx);
     strokes++;
   }
-  gaze={side,strokes,at:now,id:dx<-.12?4:dx>.12?6:5};
+  const moved=had && Math.abs(gaze.px-e.x)>size*.18;
+  gaze={side,strokes,at:now,id:dx<-.12?4:dx>.12?6:5,px:e.x};
+  if (lively() && !visit && moved && Math.abs(dx)>1.16 && Math.abs(dx)<3.35 &&
+      dy>0 && dy<1.75 && now>=nextPounce && fits({x:e.x,y:e.y,w:1,h:1})) {
+    if (listening() && !enabled('roam')) {
+      nextPounce=now+3600;
+      heartsUntil=now+850;
+      return animate('emote','groove');
+    }
+    if (beginChase(e.x)) { nextPounce=now+5600; return; }
+  }
   if (strokes>=3 && now>=nextStroke) {
     nextStroke=now+2600;
     gaze=null;
     desk.storage.set('pats',++pats);
     heartsUntil=now+1550;
     rememberMoment('刚被轻轻摸了摸头');
-    animate('emote',listening()?'groove':'tail');
+    animate('emote',listening()?'groove':lively()?pick(['tail','wave','peekaboo']):'tail');
     say('呼噜噜～','Purrr...');
   }
 }
@@ -430,10 +457,90 @@ function run(target=null,allowHop=false) {
   const goal = target ?? clamp(x+dir*random(1.4,4.2)*size,p.l,p.r);
   const distance = Math.abs(goal-x);
   if (distance < 10) return animate('emote','tail');
-  const duration = 1000*distance/(size*1.42);
+  const speed=visit?1.42:lively()?random(2.0,2.65):energy()<.8?1.07:1.42;
+  const duration = Math.max(230,1000*distance/(size*speed));
   animate('run',goal < x ? 'run_left' : 'run_right',duration);
-  movement = {from:x,to:goal};
+  movement = {from:x,to:goal,fast:lively()&&!visit};
 }
+// 用同一条可见路线做「看一眼 → 追过去 → 扑一下」。每次行动只记住落点，
+// 不保留鼠标轨迹。改窗口、关闭互动或开始聊天时取消剩下的动作。
+function chaseAllowed() {
+  if (!chase || quiet || game || visit || screen.idle || screen.saver || bubble?.chat ||
+      (listening() && !chase.music) ||
+      (!chase.manual && (!lively() || !enabled('roam'))) ||
+      (chase.pointer && !enabled('pointer')) || (!chase.pointer && !enabled('effects'))) return false;
+  const p=support();
+  return chase.floor===y && chase.size===size && chase.to>=p.l && chase.to<=p.r &&
+    fits(chase.zone) && !occupied(chase.zone);
+}
+function beginChase(px=null,manual=false) {
+  const p=support(), pointer=px!==null;
+  const dir=pointer?Math.sign(px-x):x<(p.l+p.r)/2?1:-1;
+  // 给光标留出半个身位，避免猫跑到鼠标下截走下一次点击。
+  const to=clamp(pointer?px-dir*size*.78:x+dir*size*random(1.65,3.2),p.l,p.r);
+  if ((to-x)*dir<size*(pointer ? .34 : .85) || p.r-p.l<size*.70) return false;
+  const zone={x:Math.min(x,to)-size*.47,y:y-size*1.54,w:Math.abs(to-x)+size*1.01,h:size*1.54-1};
+  const plan={dir,to,floor:y,size,zone,pointer,manual,music:listening(),phase:'watch',start:now};
+  chase=plan;
+  if (!chaseAllowed()) { chase=null; return false; }
+  gaze=null;
+  animate('emote','idle',pointer?230:580);
+  chase=plan;
+  return true;
+}
+function continueChase() {
+  const plan=chase;
+  if (plan.phase==='watch') {
+    run(plan.to);
+    if (state!=='run') return;
+    plan.phase='dash';
+  } else if (plan.phase==='dash') {
+    animate('emote','jump');
+    plan.phase='pounce';
+  } else {
+    if (plan.pointer) heartsUntil=now+1100;
+    return animate('emote',listening()?'groove':pick(['tail','wave']));
+  }
+  chase=plan;
+}
+let butterflyVisible=false, butterflyFrame=-1;
+function hideButterfly() {
+  if (butterflyVisible) desk.layer('butterfly',null);
+  butterflyVisible=false;
+  butterflyFrame=-1;
+}
+function drawButterfly() {
+  if (!chase || chase.pointer) { hideButterfly(); return Infinity; }
+  const t=now-chase.start, frame=Math.floor(t/40);
+  if (frame===butterflyFrame) return 40-t%40;
+  const reach=chase.phase==='pounce'?clamp((now-began-270)/720,0,1):0;
+  // 先在鼻尖前盘旋，追上时折返，跃起后向上飞走。
+  const wing=.5+.5*Math.sin(t*.032);
+  const drift=chase.phase==='watch'?t/580:1;
+  const cx=x+chase.dir*size*(.48+drift*.29-.67*reach+.06*Math.cos(t*.013));
+  const cy=y-size*(.85+.11*Math.sin(t*.009)+reach*.54);
+  const unit=clamp(size*.15,12,20)*(1-reach**3);
+  const box={x:Math.round(cx)-26,y:Math.round(cy)-26,w:52,h:52};
+  if (unit<2 || !fits(box) || occupied(box)) { hideButterfly(); return 40; }
+  const draw=[];
+  const dot=(u,v,r,color)=>draw.push(['circle',rounded(26+u*unit),rounded(26+v*unit),rounded(r*unit),color].join(' '));
+  for (const s of [-1,1]) {
+    const a=s*(.18+.33*wing);
+    dot(a*.78,.21,.25,'#CB6285');
+    dot(a*.78,.21,.18,'#FFAFB0');
+    dot(a,-.22,.24+.14*wing,'#A45775');
+    dot(a,-.22,.16+.14*wing,'#FF91A1');
+    dot(a*1.1,-.31,.085,'#FFF5DA');
+    dot(s*.20,-.53,.058,'#774354');
+  }
+  draw.push('line 26 '+rounded(26-unit*.28)+' 26 '+rounded(26+unit*.32)+' '+rounded(unit*.16)+' #72465B');
+  dot(0,-.29,.136,'#72465B');
+  dot(-chase.dir*.98,.48,.05+.06*wing,'#FFAA38');
+  desk.layer('butterfly',{...box,hit:false,level:'desktop',draw});
+  butterflyFrame=frame; butterflyVisible=true;
+  return 40-t%40;
+}
+
 function nap(kind) {
   leaveTop();
   napKind = kind;
@@ -484,12 +591,23 @@ function decide() {
     autoSeekAt=now+18000;
   }
   const r = Math.random();
+  if (lively()) {
+    if (now>=nextHunt && enabled('roam')) {
+      nextHunt=now+random(19000,34000);
+      if (beginChase()) return;
+    }
+    if (enabled('roam') && r<.48) return run(null,r<.19);
+    if (enabled('nap') && r>.987 && now>restUntil) return nap('short');
+    lastTrick=pick(['jump','peekaboo','tail','wave','blink'].filter(v=>v!==lastTrick));
+    return animate('emote',lastTrick);
+  }
   if (enabled('roam') && r<.38) return run(null,r<.15);
   if (enabled('nap') && r>.92 && now>restUntil) return nap('short');
   animate('emote',pick(['blink','blink','tail','jump','wave','peekaboo']));
 }
 function advance() {
   if (state==='hop') return stepHop();
+  if (chase && !chaseAllowed()) relax();
   // 聊天时保留眨眼、听歌和回答动作，让输入框和猫留在原地。
   if (bubble?.chat && !grab && !game && ['rest','emote','listen','greeting'].includes(state)) {
     autoMusic();
@@ -502,11 +620,13 @@ function advance() {
   autoMusic();
   if (state==='run') {
     const a = support(), t = clamp((now-began)/(end-began),0,1);
-    x = clamp(movement.from+(movement.to-movement.from)*t,a.l,a.r);
+    const travel=movement.fast?t*t*(3-2*t):t;
+    x = clamp(movement.from+(movement.to-movement.from)*travel,a.l,a.r);
     const w = perch && getWin(perch.id);
     if (w) perch.ratio=(x-w.x)/w.w;
   }
   if (now < end || (grab && !grab.moved)) return;
+  if (chase) return continueChase();
   switch (state) {
     case 'show': return animate('peek','peek_'+game.site.edge,game.manual ? 5500 : 3600);
     case 'peek': return retreat(false);
@@ -514,6 +634,12 @@ function advance() {
     case 'between': return reveal();
     case 'pickup': return animate('drag','drag',Infinity);
     case 'fall': return animate('landed','land',clips.land.ms-205);
+    case 'landed':
+      if (lively() && !quiet && !screen.saver && !screen.idle) {
+        heartsUntil=now+860;
+        return animate('emote',listening()?'groove':pick(['wave','tail']));
+      }
+      return relax();
     case 'doze': return animate('sleep','sleep',Infinity);
     case 'rest': return decide();
     default: return relax();
@@ -561,7 +687,7 @@ function clearEffects() {
   effectKey='';
 }
 function drawEffects(left,top) {
-  const kind=now<heartsUntil?'heart':action==='listen'||action==='groove'?'music':
+  const kind=now<heartsUntil?'heart':action==='listen'||action==='groove'||(chase && listening())?'music':
     state==='sleep'?'sleep':action==='jump'?'spark':'';
   if (!kind || !enabled('effects') || screen.saver || grab || visit || game ||
       occupied({x:x-size*.24,y:top+size*.17,w:size*.48,h:size*.56})) {
@@ -763,7 +889,10 @@ async function replyHere() {
   now=Date.now();
   if (game || visit) home();
   if (state==='hop') sit(null,x);
-  if (!['rest','listen'].includes(state)) relax();
+  if (!quiet && !bubble?.chat) {
+    heartsUntil=now+950;
+    animate('emote',listening()?'groove':pick(['wave','tail']));
+  } else if (!['rest','listen'].includes(state)) relax();
   if (!bubble?.chat) showComic(chat.history.at(-1)?.reply||tr('喵，我在听呢！','Meow, I’m listening!'));
   const b=bubble, generation=chat.generation;
   b.until=now+65000;
@@ -826,10 +955,15 @@ function speechEvent(e) {
 function draw() {
   if (state==='between') return end-now;
   const c = clips[action], dt = Math.max(0,now-began);
-  const frame = frameAt(c,state==='landed' ? dt+205 : state==='fall' ? 0 : dt);
+  const stride=state==='run' && movement.fast ? 1.46 : 1;
+  const frame = frameAt(c,state==='landed' ? dt+205 : state==='fall' ? 0 : dt*stride);
   if (gaze && (now-gaze.at>1000 || !enabled('pointer'))) gaze=null;
   if (state==='rest' && gaze && !quiet) frame.id=gaze.id;
+  if (chase?.phase==='watch') frame.id=chase.dir>0?6:4;
   let foot = y;
+  if (action==='groove' && lively() && !visit && !quiet) {
+    foot-=Math.min(size*.075,Math.max(0,y-area().t-size)) * Math.sin(dt*Math.PI/370)**2;
+  }
   if (state==='fall') foot = movement.feet+(y-movement.feet)*clamp(dt/(end-began),0,1)**2;
   if (action==='jump' && state!=='hop' && !visit) {
     const t = clamp((dt-305)/510,0,1);
@@ -840,7 +974,7 @@ function draw() {
   // 它的层级（宿主会重建 HWND）。用透明的第 45 格保留捕获，另画可穿透的拎起姿势。
   const level=grab ? grab.level : visit ? 'top' : 'desktop';
   const carrying=!!grab?.moved && level==='desktop';
-  const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*.8) : 0;
+  const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*(lively()&&!visit?2.8:.8)) : 0;
   const pos = left+','+top, pic = [size,frame.id,near,level,carrying].join('/');
   if (held && !carrying) { desk.layer('held',null); held=false; }
   if (pic!==lastPic || pos!==lastPos) {
@@ -855,7 +989,8 @@ function draw() {
     }
     lastPos=pos; lastPic=pic;
   }
-  let delay = Math.min(frame.delay,end-now);
+  let delay = Math.min(frame.delay/stride,end-now,drawButterfly());
+  if (lively() && action==='groove' && !visit && !quiet) delay=Math.min(delay,32);
   if (state==='run' || state==='fall' || action==='jump' && dt>=300 && dt<815)
     delay = Math.min(delay,screen.saver ? 36 : 16);
   if (visit) delay=Math.min(delay,visit.until-now);
@@ -884,6 +1019,7 @@ function menu() {
     ['speak','和釉团聊天','Chat with Youtuan'],
     ['pet','摸摸头','Pet'],
     ['jump','跳一下','Jump'],
+    ['butterfly','扑蝴蝶','Chase a butterfly'],
     ['run','跑一圈','Run'],
     ['nap',sleepy()?'叫醒釉团':'睡一觉',sleepy()?'Wake up':'Sleep'],
     ['top',visit?'离开顶栏':'去顶栏溜达',visit?'Leave top bar':'Visit top bar'],
@@ -1167,7 +1303,7 @@ function chatPanel() {
       {tag:'gap'}
     );
     if (enabled('talk') && !chat.pending && !chat.autoBusy)
-      data.push({tag:'row',act:'speak',icon:'E8F2',text:tr('在釉团身边聊天','Chat by Youtuan'),right:tr('双击小猫','Double-click')});
+      data.push({tag:'row',act:'speak',icon:'E8F2',text:tr('在釉团身边聊天','Chat by Youtuan'),right:tr('单击小猫','Click pet')});
     if (!chat.pending && !chat.autoBusy) data.push(
       {tag:'input',act:'chat_send',icon:'E8F2',text:tr('和釉团说句话，回车发送','Message Youtuan, then press Enter')},
       {tag:'button',act:'chat_send',icon:'E724',text:tr('发送','Send')}
@@ -1210,7 +1346,8 @@ function showReply(reply,mood) {
   if (!screen || screen.full || grab || game || sleepy() || visit ||
       !['rest','listen','greeting','emote','run','preview','wake'].includes(state)) return;
   now=Date.now();
-  const motion={wave:'wave',heart:'tail',jump:'jump',tail:'tail',peek:'peekaboo'}[mood]||'wave';
+  const motion={wave:'wave',heart:'tail',jump:'jump',tail:'tail',peek:'peekaboo'}[mood]||
+    (styleId()==='playful'||lively()?pick(['wave','jump','tail','peekaboo']):'wave');
   if (!quiet && mood==='heart') heartsUntil=now+1650;
   if (!quiet) animate('emote',listening()?'groove':motion);
   if (enabled('talk')) showComic(reply);
@@ -1430,19 +1567,25 @@ desk.on('layer', e=>{
     y=clamp(e.y,top+size*.105,screen.h-size*.84);
   } else if (e.type==='up' && grab) {
     const moved=grab.moved;
+    const click=Math.hypot(e.x-grab.x,e.y-grab.y)<5;
     grab=null;
     if (moved) {
       const b=screen.bar;
       if (!(b && e.y<=b.y+b.h+3 && goTop(true,e.x))) drop(x,y);
     }
-    else if (state!=='fall') {
+    else if (click && state!=='fall') {
       if (state==='hop') sit(null,x);
-      if (lastTap && now-lastTap.at<=420 && Math.hypot(e.x-lastTap.x,e.y-lastTap.y)<12 && !game) {
+      if (aiEnabled() && !game && !sleepy()) {
         lastTap=null;
-        return replyHere();
+        if (!editor && !chat.pending && !chat.autoBusy && !chat.prompting) return replyHere();
+      } else {
+        if (lastTap && now-lastTap.at<=420 && Math.hypot(e.x-lastTap.x,e.y-lastTap.y)<12 && !game) {
+          lastTap=null;
+          return replyHere();
+        }
+        lastTap=game||sleepy()?null:{x:e.x,y:e.y,at:now};
+        pet();
       }
-      lastTap=game?null:{x:e.x,y:e.y,at:now};
-      pet();
     }
   } else return;
   tick();
@@ -1478,6 +1621,13 @@ desk.on('act',({act,text})=>{
     if (act==='perch') goPerch();
     if (act==='run') run();
     if (act==='jump') animate('emote','jump');
+    if (act==='butterfly') {
+      leaveTop();
+      if (quiet) say('先恢复自动活动吧','Resume play first');
+      else if (!enabled('effects')) say('打开互动动效吧','Enable effects first');
+      else if (!beginChase(null,true)) say('给我留点空地吧','I need a little room');
+      else nextHunt=now+24000;
+    }
     if (act==='nap') sleepy()?wake():nap('manual');
     if (act==='pet') pet();
   }
@@ -1490,6 +1640,15 @@ desk.on('set',()=>{
   panelKey='';
   if (panelOpen) panel(true);
   if (!screen || screen.full) return;
+  if (energy()!==previousEnergy) {
+    previousEnergy=energy();
+    if (lively() && !grab && !game && !visit && !quiet && !sleepy() && !bubble?.chat &&
+        !screen.idle && !screen.saver && ['rest','listen','emote','run','greeting'].includes(state)) {
+      nextHunt=now+2800;
+      heartsUntil=now+1200;
+      animate('emote',listening()?'groove':'jump');
+    }
+  }
   if (!enabled('seek') && game && !game.manual) home();
   if (!enabled('nap') && sleepy() && napKind!=='manual') wake();
   if (!enabled('roam') && state==='run') relax();

@@ -46,7 +46,13 @@ try {
     $form.AutoScaleMode = 'None'
     $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#FFE7DA')
     $form.Font = $font
-    $form.SetBounds($bounds.Left+[int]($Left*$sx), $bounds.Top+[int]($Top*$sy), $w, $h)
+    # SetBounds alone may impose the system minimum tracking height (54 px
+    # for a 25 px row). Limit the native window AND clip its painted region.
+    $row = [Drawing.Rectangle]::new($bounds.Left+[int]($Left*$sx), $bounds.Top+[int]($Top*$sy), $w, $h)
+    $form.MinimumSize = [Drawing.Size]::new(1,1)
+    $form.MaximumSize = $row.Size
+    $form.Bounds = $row
+    $form.Region = [Drawing.Region]::new([Drawing.Rectangle]::new(0,0,$w,$h))
     $inputBox = [Windows.Forms.TextBox]::new()
     $inputBox.AccessibleName = $form.Text
     $inputBox.BorderStyle = 'None'
@@ -58,12 +64,18 @@ try {
     $send.Text = if ($zh) { '发送' } else { 'Send' }
     $send.FlatStyle = 'Flat'
     $send.FlatAppearance.BorderSize = 0
-    $send.BackColor = [Drawing.ColorTranslator]::FromHtml('#B55055')
+    $send.BackColor = [Drawing.ColorTranslator]::FromHtml('#B65155')
     $send.ForeColor = [Drawing.Color]::White
     $send.Cursor = [Windows.Forms.Cursors]::Hand
     $send.DialogResult = 'OK'
     $buttonWidth = [int](49*$sx)
     $send.SetBounds($w-$buttonWidth,0,$buttonWidth,$h)
+    $pill = [Drawing.Drawing2D.GraphicsPath]::new()
+    $pill.AddArc(0,0,$h,$h,90,180)
+    $pill.AddArc($buttonWidth-$h,0,$h,$h,270,180)
+    $pill.CloseFigure()
+    $send.Region = [Drawing.Region]::new($pill)
+    $pill.Dispose()
     $inputBox.SetBounds([int](5*$sx),[int](($h-$inputBox.PreferredHeight)/2),$w-$buttonWidth-[int](9*$sx),$inputBox.PreferredHeight)
     $form.Controls.Add($inputBox)
     $form.Controls.Add($send)
@@ -76,6 +88,7 @@ try {
         }
     })
     $form.add_Shown({
+        $form.Bounds = $row
         $form.Activate()
         [void]$inputBox.Focus()
     })

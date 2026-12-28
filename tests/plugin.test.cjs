@@ -69,7 +69,7 @@ test('28 sequences, all frame addresses exist and art stays inside store limits'
 });
 test('tap, drag threshold, mouse capture, gravity and moving supports',()=>{
   const h=harness();
-  h.event('down',40,50);h.event('move',42,53);h.event('up');
+  h.event('down',40,50);h.event('move',42,53);h.event('up',42,53);
   assert.equal(h.storage.get('pats'),1);
   h.event('down');h.event('move',405,100);h.elapse(850);
   assert.equal(h.read('state'),'drag');
@@ -615,13 +615,13 @@ test('offline double click goes straight to Chat, without enabling AI or sending
   assert(h.panel().some(v=>v.act==='chat_toggle'&&!v.check));
   assert.equal(h.read('editor'),null);
 });
-test('double click holds the pet still, submits once, and lets the user reply from the comic',async()=>{
+test('single click opens the editor and a second click cannot duplicate it',async()=>{
   const calls=[],cmds=[];
   let finish;
   const h=bedside(cmd=>{cmds.push(cmd);return new Promise(r=>finish=r)},async(url,req)=>{
     calls.push(JSON.parse(req.body));return answer('[heart] 我想吃鱼！');
   },{roam:1,top:1,seek:1,nap:1});
-  h.click();h.elapse(150);h.click();
+  h.click();assert.equal(cmds.length,1);h.elapse(150);h.click();
   assert(h.read('editor && editor===bubble'));
   const x=h.read('x'),y=h.read('y');
   assert.equal(h.layers.message.level,'desktop');assert.equal(h.layers.message.hit,true);
@@ -719,5 +719,97 @@ test('comic follows exposed window, flips at edges and stays within the availabl
     assert(h.read('bubble && fits(bubble.box) && !occupied(bubble.box)'));
     assert.equal(h.layers.message.level,'desktop');
     if(px!==810)assert.equal(h.read('bubble.box.side'),px<100?'right':'left');
+  }
+});
+
+test('drag, lost capture, sleep and hide-and-seek never open the keyboard',()=>{
+  const h=bedside(async()=>{throw Error('unexpected editor')},async()=>answer('oops'));
+  h.event('down',120,180);h.event('up',260,225);
+  assert.equal(h.read('editor'),null);
+  drag(h,560,500);h.elapse(2000);
+  h.act('nap');h.elapse(3800);h.click();
+  assert.equal(h.read('state'),'wake');
+  h.act('game');h.elapse(800);h.click();
+  assert.equal(h.read('state'),'hide');assert.equal(h.read('editor'),null);
+});
+test('lively pet watches a moving pointer, approaches without covering it, pounces, and takes a break',()=>{
+  const h=harness(screen(),{size:72,energy:1.6,top:0,seek:0});
+  h.act('home');
+  const start=h.read('x'),y=h.read('y');
+  const near=offset=>h.handlers.layer({name:'kitten',type:'near',x:start+offset,y:y-43});
+  near(96);assert.equal(h.read('chase'),null);
+  h.elapse(80);near(138);
+  assert.equal(h.read('chase.phase'),'watch');
+  assert.equal(h.read('chase.pointer'),true);assert.equal(h.layers.butterfly,undefined);
+  h.elapse(250);assert.equal(h.read('chase.phase'),'dash');
+  h.elapse(630);assert.equal(h.read('chase.phase'),'pounce');
+  assert(h.read('x')>start+60 && h.read('x')<start+90);
+  h.elapse(1400);assert.equal(h.read('chase'),null);assert(h.read('heartsUntil>now'));
+  near(190);near(240);assert.equal(h.read('chase'),null);
+});
+test('butterfly flaps on a desktop layer, can be interrupted and never crosses a new window',()=>{
+  for(const why of ['cover','quiet','drag','nap','effects','full','chat','music']){
+    const h=bedside(()=>new Promise(()=>{}),async()=>answer('ok'),{energy:1.6});
+    h.act('butterfly');const b=h.layers.butterfly;
+    assert(b);assert.equal(b.hit,false);assert.equal(b.level,'desktop');
+    h.elapse(240);assert.notDeepEqual(h.layers.butterfly.draw,b.draw);
+    h.elapse(390);assert.equal(h.read('chase.phase'),'dash');
+    if(why==='cover')h.handlers.space({...h.layout,windows:[{x:0,y:32,w:1600,h:968}]});
+    if(why==='full')h.handlers.space({...h.layout,full:true});
+    if(why==='quiet'||why==='nap')h.act(why);
+    if(why==='drag')drag(h,150,500);
+    if(why==='effects')h.set({effects:'0'});
+    if(why==='chat')h.click();
+    if(why==='music')h.handlers.media({playing:true});
+    assert.equal(h.layers.butterfly,undefined,why);assert.equal(h.read('chase'),null,why);
+  }
+});
+test('lively behavior changes run speed, spontaneous play and dancing, with one clock',()=>{
+  const opts={size:72,top:0,nap:0,seek:0};
+  const base=harness(screen(),{...opts,energy:1}),h=harness(screen(),{...opts,energy:1.6});
+  for(const p of [base,h])p.read('run(x+150);tick()');
+  assert(h.read('end-began')<base.read('end-began')*.8);
+  let hunts=0,grooves=0;
+  for(let n=0;n<400;n++){
+    h.elapse(100);
+    if(h.layers.butterfly)hunts++;
+  }
+  assert(hunts>8);
+  h.handlers.media({playing:true});h.elapse(1900);
+  for(let n=0;n<220;n++){
+    h.elapse(100);if(h.read('action')==='groove')grooves++;
+  }
+  assert(grooves>10);assert.equal(h.layers.butterfly,undefined);
+  h.act('quiet');h.elapse(60000);
+  assert.equal(h.read('state'),'rest');assert.equal(h.layers.butterfly,undefined);
+});
+test('playing music allows a butterfly chase and resumes headphones after landing',()=>{
+  const h=harness(screen(),{size:72,energy:1.6,top:0,roam:0,seek:0});
+  h.handlers.media({playing:true});h.act('butterfly');
+  assert(h.layers.butterfly);assert.equal(h.read('chase.music'),true);
+  h.elapse(670);assert.equal(h.read('chase.phase'),'dash');
+  assert(h.layers.effects.draw.some(v=>v.startsWith('circle ')));
+  h.elapse(5500);assert.equal(h.read('action'),'listen');
+  assert.equal(h.layers.butterfly,undefined);
+  h.set({roam:1});h.elapse(20000);
+  assert(h.read('nextHunt>now'));
+});
+test('switching energy to lively gives immediate feedback without waking a sleeping cat',()=>{
+  const h=harness();h.set({energy:1.6});assert.equal(h.read('action'),'jump');
+  h.act('nap');h.elapse(3000);h.set({energy:1});h.set({energy:1.6});
+  assert.equal(h.read('action'),'sleep');
+});
+test('pointer play respects cooldown, settings, windows, chat, battery and existing quiet mode',()=>{
+  for(const why of ['roam','pointer','saver','idle','quiet','cover','normal','chat']){
+    const h=bedside(()=>new Promise(()=>{}),async()=>answer('ok'),{roam:1,energy:1.6});
+    h.act('home');
+    if(why==='roam'||why==='pointer')h.set({[why]:0});
+    if(why==='saver'||why==='idle')h.handlers.space({...h.layout,[why]:true});
+    if(why==='quiet')h.act('quiet');
+    if(why==='normal')h.set({energy:1});
+    if(why==='chat')h.click();
+    if(why==='cover')h.handlers.space({...h.layout,windows:[{x:1330,y:830,w:220,h:170}]});
+    for(const dx of [95,135]) h.handlers.layer({name:'kitten',type:'near',x:h.read('x')+dx,y:h.read('y')-40});
+    assert.equal(h.read('chase'),null,why);
   }
 });
