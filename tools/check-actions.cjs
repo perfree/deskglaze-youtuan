@@ -13,7 +13,7 @@ const server=http.createServer(async(req,res)=>{
   for await (const chunk of req) chunks.push(chunk);
   const {messages}=JSON.parse(Buffer.concat(chunks));
   assert.equal(req.headers.authorization,undefined);
-  assert(!JSON.stringify(messages).includes('private-window'));
+  assert(!/private-window|private-screen|private-app|39472861/.test(JSON.stringify(messages)));
   const replies=['[sleep] 晚安喵','[seek] 来找我吧','[dock]'];
   assert(n<replies.length);
   assert(messages[0].content.includes(['[sleep]','[seek]','[dock]'][n]));
@@ -39,6 +39,13 @@ server.listen(0,'127.0.0.1',()=>{
       step=1;
       act('chat_send','困了就去休息一会儿');
     }
+    if(step===3 && n===3 && m.t==='poke') {
+      assert.equal(m.screen,'private-screen');
+      assert.equal(m.n,39472861);
+      assert(m.x>0);
+      console.log('Silent AI decision verified. Poked the intended icon on the intended display.');
+      step=4;send({t:'unload'});p.stdin.end();
+    }
     if(m.t!=='layer'||!m.v)return;
     const sprite=m.name==='kitten'&&m.v.draw?.[0];
     if(step===1 && n===1 && sprite && / 5 cat1.png$/.test(sprite)){
@@ -47,15 +54,12 @@ server.listen(0,'127.0.0.1',()=>{
     }else if(step===2 && n===2 && sprite && / cat[345]\.png$/.test(sprite)){
       console.log('Window hide-and-seek sprite verified.');
       step=3;act('home');act('chat_pick');
-    }else if(step===3 && n===3 && m.name==='yarn' && m.v.draw?.length){
-      assert.equal(m.v.hit,false);assert.equal(m.v.level,'desktop');
-      assert(m.v.y+m.v.h<=1080);
-      console.log('Silent AI decision verified. Dock play stays above the plate.');
-      step=4;send({t:'unload'});p.stdin.end();
     }
   });
   const sets={size:'72',ai:'1',autonomy:'1',model:'fixture',top:'0',endpoint:'http://127.0.0.1:'+server.address().port+'/v1'};
-  send({t:'load',dir:root,data,file:'main.js',sets,lang:'zh',api:5,perms:['net','layer','layout','media','run']});
-  event('space',{w:1800,h:1150,dock:{x:540,y:1080,w:865,h:70,pos:0},windows:[{id:'private-window',x:140,y:280,w:620,h:410}]});
+  send({t:'load',dir:root,data,file:'main.js',sets,lang:'zh',api:8,perms:['net','layer','layout','media','run']});
+  const area={id:'private-screen',home:true,w:1800,h:1150,dock:{x:540,y:1080,w:865,h:70,pos:0,
+    items:[{kind:'app',name:'private-app',id:39472861,x:1220,y:1090,w:45,h:45}]},windows:[{id:'private-window',x:140,y:280,w:620,h:410}]};
+  event('space',{...area,screens:[area]});
   event('show',{});act('page','聊天');act('chat_anonymous');
 });

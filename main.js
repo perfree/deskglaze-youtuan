@@ -1,4 +1,4 @@
-// 釉团 · DeskGlaze API 8。所有坐标均为所在那块屏的逻辑像素。
+// 釉团 · DeskGlaze API 8。所有坐标均为所在屏幕的逻辑像素。
 // 精灵的锚点按原始 320 格计算。4×4 图集中的帧已处理好方向和窗口裁切。
 'use strict';
 const clips = JSON.parse(desk.readText('clips.json'));
@@ -22,27 +22,39 @@ function frameAt(clip, elapsed) {
   return {id:clip.frames[0][0], delay:30};
 }
 
-let screen = null, now = Date.now(), tickId, size = 128, x = 0, y = 0;
-// here 是现在所在的屏；wanted 是主人放它去的屏，空的是主位。那块屏拔掉时先回主位，插上再过去。
-let world = null, here = '', wanted = String(desk.storage.get('screen','') || ''), kept = wanted;
-const paint = (name,v) => desk.layer(name, v && here ? {...v,screen:here} : v);
-const screenOf = id => (world?.screens || []).find(s=>s.id===id);
-function settle(s) {
-  world = s;
-  const one = screenOf(wanted) || (s.screens || []).find(v=>v.home);
-  here = one?.id || '';
-  screen = one || s;
+// wanted 是本次活动的目标屏，kept 是主人选的常驻屏。拔掉后先回主位，插回后恢复。
+let displays=[], kept=String(desk.storage.get('screen','') || ''), wanted=kept;
+const screenOf = id => displays.find(v=>v.id===id);
+function onDisplay(patch) {
+  return patch && screen?.id ? {...patch,screen:screen.id} : patch;
 }
-// 拖到了另一块屏。那边正全屏就不过去，留在原来的屏边上。
-function cross(id) {
-  const to = screenOf(id);
-  if (!to || to.full) return false;
-  wanted = to.home ? '' : id;
-  settle(world);
-  size = desktopSize();
+function paint(name,patch) { desk.layer(name,onDisplay(patch)); }
+function rememberScreen() {
+  if (!screen.id) return;
+  wanted=screen.home?'':screen.id;
+  if (wanted!==kept) desk.storage.set('screen',kept=wanted);
+  nextCross=now+Math.max(65000,75000/energy());
+}
+function changeScreen(target,dragging=false) {
+  interaction++;
+  if (!dragging) {
+    erase();
+    grab=game=visit=perch=null;
+  } else {
+    // 保留正在捕获鼠标的 HWND，图层随下一帧一起迁移。
+    hidePaw();hideYarn();hideButterfly();clearEffects();hush();
+  }
+  screen=target;
+  size=desktopSize();
   layoutRevision++;
-  return true;
+  dockHint=lastPoked=gaze=lastTap=null;
+  lastPos=lastPic='';
+  if (!dragging) {
+    sit(null,screen.w*.76);
+    if (!sleepy()) relax(1900);
+  }
 }
+let screen = null, now = Date.now(), tickId, size = 128, x = 0, y = 0;
 let state = 'rest', action = 'idle', began = now, end = now, bubble = null;
 let perch = null, game = null, grab = null, movement = null, lastPic = '', lastPos = '';
 let hits = Number(desk.storage.get('found', 0)) || 0;
@@ -56,7 +68,7 @@ let chase=null, nextHunt=now+6800, nextPounce=0, nextDance=0, lastTrick='';
 let previousEnergy=energy();
 
 function animate(mode, key, duration = clips[key].ms) {
-  dockTrip=null;
+  dockTrip=journey=null;
   chase=null;
   state = mode;
   action = key;
@@ -81,8 +93,9 @@ function hush() {
   bubble = null;
 }
 function erase() {
-  dockTrip=dockHint=null;
+  dockTrip=dockHint=journey=null;
   hideYarn();
+  hidePaw();
   chase=null;
   hideButterfly();
   if (held) { paint('held',null); held=false; }
@@ -195,7 +208,7 @@ function sit(w,wantedX) {
 // 路段两端预留整张精灵图的位置，坐姿和跑姿锚点不同。
 function topPaths() {
   const b=screen.bar, island=screen.island;
-  if (!b || b.low || !Array.isArray(b.items) || b.h<20 || b.w<24 || screen.full) return [];
+  if (!b || b.low || (!Array.isArray(b.items) && !Array.isArray(b.parts)) || b.h<20 || b.w<24 || screen.full) return [];
   const width=Math.floor(Math.min(desktopSize(),b.h-2));
   let gaps=[[Math.max(0,b.x)+5,Math.min(screen.w,b.x+b.w)-5]];
   function block(lo,hi) {
@@ -206,7 +219,8 @@ function topPaths() {
     }
     gaps=next;
   }
-  for (const i of b.items) block(b.x+i.x-7,b.x+i.x+i.w+7);
+  for (const i of b.parts||[]) if (partRect(i)) block(i.x-7,i.x+i.w+7);
+  for (const i of b.items||[]) block(b.x+i.x-7,b.x+i.x+i.w+7);
   if (island) block(island.x-12,island.x+island.w+12);
   const d=screen.dock;
   if (d && b.y<d.y+d.h && b.y+b.h>d.y) block(d.x-5,d.x+d.w+5);
@@ -224,25 +238,45 @@ function leaveTop() {
   sit(null,clamp(back,0,1)*screen.w);
   relax(2500);
 }
-function goTop(manual=false,nearX=null) {
+function barStops(paths) {
+  const stops=[];
+  for (const part of screen.bar?.parts||[]) {
+    if (!partRect(part) || !partId(part) || !['clock','app','plugin','bell','start'].includes(part.kind)) continue;
+    for (const p of paths) {
+      const a=p.l-p.width*.51-part.x-part.w, b=part.x-p.r-p.width*.58;
+      if (a>=6 && a<=18) stops.push({p,part,right:false});
+      if (b>=6 && b<=18) stops.push({p,part,right:true});
+    }
+  }
+  return stops;
+}
+function goTop(manual=false,nearX=null,kind='') {
   nextVisit=now+random(65000,125000)/energy();
   const paths=topPaths();
   if (!paths.length) {
     if (manual) say('顶栏没有空位啦','No space on the bar');
     return false;
   }
-  let p;
+  let p, stopAt;
   if (nearX!=null) {
     p=paths.find(v=>v.l<=nearX && nearX<=v.r);
     if (!p) return false;
   } else {
     const byIsland=paths.filter(v=>v.island);
     const roomy=paths.filter(v=>v.r-v.l>v.width*1.5);
-    p=pick(byIsland.length ? byIsland : roomy.length ? roomy : paths);
+    const stops=barStops(paths);
+    if (kind==='clock') stopAt=stops.find(s=>s.part.kind==='clock');
+    else if (!kind) {
+      stopAt=stops.find(s=>s.part.kind==='app' && s.part.id===lastPoked);
+      if (!stopAt && (!byIsland.length || Math.random()<.65)) stopAt=pick(stops);
+    }
+    if (kind && !stopAt && !(kind==='island' && byIsland.length)) return false;
+    if (stopAt?.part.id===lastPoked) lastPoked=null;
+    p=stopAt?.p || pick(byIsland.length ? byIsland : roomy.length ? roomy : paths);
   }
-  visit={path:p,until:now+(manual?23500:random(10000,17000)),back:x/screen.w,manual};
+  visit={path:p,part:stopAt?.part,right:stopAt?.right,until:now+(manual?23500:random(10000,17000)),back:x/screen.w,manual};
   size=p.width;
-  const toRight=screen.island ? p.r<=screen.island.x : Math.random()<.5;
+  const toRight=stopAt?.right ?? (screen.island ? p.r<=screen.island.x : Math.random()<.5);
   const stop=toRight?p.r:p.l;
   x=nearX ?? clamp(stop+(toRight?-1:1)*size*3.4,p.l,p.r);
   y=p.y;
@@ -259,6 +293,14 @@ function checkTop() {
   size=next.width;
   y=next.y;
   visit.path=next;
+  if (visit.part) {
+    const stop=barStops([next]).find(s=>s.part.id===visit.part.id && s.part.kind===visit.part.kind && s.right===visit.right);
+    if (!stop) return leaveTop();
+    const goal=stop.right?next.r:next.l;
+    if (state==='run') movement.to=goal;
+    else if (Math.abs(x-goal)>10) run(goal);
+    else x=goal;
+  }
   // 图标挪过来时立刻刹车，不跨过新出现的按钮或岛。
   if (state==='run' && (movement.to<next.l || movement.to>next.r)) relax(1600);
 }
@@ -399,8 +441,9 @@ function pointerEvent(e) {
   }
   if (e.type!=='near' || !Number.isFinite(e.x) || !Number.isFinite(e.y)) return;
   const d=screen.dock;
-  if (d?.pos===0 && enabled('dockplay') && e.x>=d.x && e.x<=d.x+d.w && e.y>=d.y && e.y<d.y+d.h) {
-    dockHint={key:dockKey(d),x:e.x,at:now};
+  if (d && enabled('dockplay') && e.x>=d.x && e.x<=d.x+d.w && e.y>=d.y && e.y<d.y+d.h) {
+    const icon=dockIcons(d).find(i=>e.x>=i.x && e.x<i.x+i.w && e.y>=i.y && e.y<i.y+i.h);
+    dockHint={key:dockKey(d),x:e.x,id:icon?.id,at:now};
     return;
   }
   if (!['rest','listen','preview'].includes(state) && !(lively() && state==='emote' && !chase && action!=='jump')) return;
@@ -461,35 +504,173 @@ function stepHop() {
   // 到 Dock 外侧时，脚必须高过底板边缘。
   const during=progress<.5?1-2*progress:2*progress-1;
   y=apex+((progress<.5?m.base:m.goal)-apex)*during*during;
-  if (now>=end) { sit(null,m.to); if (dockTrip) dockStep(dockTrip); else relax(1450); }
+  if (now>=end) { sit(null,m.to); if (dockTrip) dockStep(dockTrip); else if (journey) nextLeg(journey); else relax(1450); }
 }
 
-// API 5 只报告底板，不报告单个图标。优先靠近最近指过的地方，
-// 否则按底板高度估计间距。所有位置只在本地用于动画。
-let dockTrip=null, dockHint=null, yarnVisible=false, nextDock=now+48000/energy();
+// 两块屏幕的原点为物理像素，图层与移动速度则用各自的逻辑像素。
+let journey=null, nextCross=now+45000/energy();
+function seam(a,b) {
+  if (![a.left,a.top,a.scale,b.left,b.top,b.scale].every(Number.isFinite) || a.scale<=0 || b.scale<=0) return null;
+  const dir=Math.abs(a.left+a.w*a.scale-b.left)<4?1:Math.abs(b.left+b.w*b.scale-a.left)<4?-1:0;
+  if (!dir) return null;
+  const bottom=d=>d.top+(d.bar?.low?d.bar.y-3:d.h-3)*d.scale;
+  const top=d=>d.top+((d.bar&&!d.bar.low?d.bar.y+d.bar.h:0)+size)*d.scale;
+  const foot=Math.min(bottom(a),bottom(b));
+  return foot>Math.max(top(a),top(b))?{dir,out:(foot-a.top)/a.scale,into:(foot-b.top)/b.scale}:null;
+}
+function travel(manual) {
+  const pool=displays.filter(v=>v!==screen && !v.full && (manual || !v.idle && !v.saver));
+  if (!pool.length) return false;
+  const next=manual ? displays.slice(displays.indexOf(screen)+1).concat(displays).find(v=>pool.includes(v))
+    : pick(pool.filter(v=>seam(screen,v))) || pick(pool);
+  const link=seam(screen,next);
+  if (screen.full || !link) {
+    // 上下排布或不相邻的屏幕没有左右通道，在目标屏跳落。
+    wanted=next.home?'':next.id;
+    changeScreen(next);
+    if (manual) rememberScreen();
+    animate('fall','land',530);
+    movement={feet:Math.max(area().t+size,y-size*1.6)};
+  } else {
+    if (visit || game || perch || sleepy() || dockTrip || state==='hop' || state==='cross') home();
+    hush();
+    nextLeg({...link,target:next.id,manual});
+  }
+  nextCross=now+random(64000,100000)/energy();
+  return true;
+}
+function nextLeg(j) {
+  const rails=floors(), i=rails.findIndex(p=>p.kind===ground(x).kind);
+  const p=rails[i], edge=j.dir>0?p.r:p.l;
+  if (Math.abs(x-edge)>10) run(edge);
+  else if (rails[i+j.dir]) {
+    x=edge;
+    if (!crossDock(rails,i,j.dir)) return relax();
+  } else {
+    animate('cross',j.dir>0?'run_right':'run_left',clamp(210+Math.abs(j.out-y)*.78,210,800));
+    movement={from:x,to:j.dir>0?screen.w:0,base:y,goal:j.out};
+  }
+  journey=j;
+}
+function stepAcross(j) {
+  const t=clamp((now-began)/(end-began),0,1);
+  x=movement.from+(movement.to-movement.from)*t;
+  y=movement.base+(movement.goal-movement.base)*t-Math.sin(Math.PI*t)*size*.20;
+  if (t<1) return;
+  if (j.arrived) {
+    sit(null,movement.to);
+    run(clamp(x+j.dir*size*2.6,ground(x).l,ground(x).r));
+    return;
+  }
+  const target=screenOf(j.target);
+  wanted=target.home?'':target.id;
+  changeScreen(target);
+  if (j.manual) rememberScreen();
+  const start=j.dir>0?0:screen.w;
+  sit(null,start);
+  const to=x, goal=y;
+  animate('cross',j.dir>0?'run_right':'run_left',clamp(210+Math.abs(j.into-goal)*.78,210,800));
+  movement={from:start,to,base:j.into,goal};
+  x=start;y=j.into;
+  journey={...j,arrived:true};
+}
+// API 8 的图标和顶栏组件共享屏幕坐标。只在本次运行中记住编号，不取应用名。
+let dockTrip=null, dockHint=null, yarnVisible=false, pawVisible=false, lastPoked=null;
+let nextDock=now+48000/energy();
+const partRect=i=>i && [i.x,i.y,i.w,i.h].every(Number.isFinite) && i.w>0 && i.h>0;
+const partId=i=>Number.isInteger(i.id) && i.id>0 && i.id<=4294967295;
+const midX=i=>i.x+i.w/2, midY=i=>i.y+i.h/2;
 function dockKey(d) { return d && [d.pos,d.x,d.y,d.w,d.h,size].join('/'); }
+function dockIcons(d) {
+  if (!Array.isArray(d?.items)) return [];
+  return d.items.filter(i=>partRect(i) && partId(i) && ['app','group'].includes(i.kind) &&
+    midX(i)>0 && midX(i)<screen.w && midY(i)>0 && midY(i)<screen.h);
+}
+function canPoke() { return enabled('poke') && typeof desk.dock?.poke==='function'; }
+function sideBox(d,icon) {
+  const a=area();
+  const box={x:d.pos===1?a.l:a.r-size,y:Math.round(midY(icon)-size*.5),w:size,h:size};
+  return fits(box) && !occupied(box)?box:null;
+}
 function dockRoute(manual) {
   const d=screen?.dock;
-  if (!d || d.pos!==0 || d.w<80 || d.h<12 || !enabled('dockplay') ||
+  if (!partRect(d) || ![0,1,2].includes(d.pos) || !enabled('dockplay') ||
       screen.full || screen.saver || screen.idle || quiet || visit || game || grab ||
       (!manual && (!enabled('roam') || perch))) return null;
+  const icons=dockIcons(d);
+  const hint=dockHint && enabled('pointer') && now-dockHint.at<12000 ? dockHint : null;
+  const preferred=icons.find(i=>i.id===hint?.id);
+  const base={key:dockKey(d),manual,phase:'start',size,pos:d.pos,hit:0};
+  if (d.pos) {
+    if (!canPoke()) return null;
+    const usable=icons.filter(i=>sideBox(d,i));
+    const icon=usable.includes(preferred)?preferred:pick(usable);
+    return icon?{...base,ids:[icon.id],side:d.pos===1?'right':'left',zone:sideBox(d,icon)}:null;
+  }
   const p=floors().find(r=>r.kind==='dock');
-  if (!p || p.r-p.l<60) return null;
-  const spacing=clamp(d.h*.83,36,82);
-  const l=p.l+Math.min(spacing*.55,(p.r-p.l)/4), r=p.r-(l-p.l);
+  if (!p || d.h<12) return null;
   const from=ground(x);
   const step=from.kind==='left'?1:from.kind==='right'?-1:0;
   const edge=step>0?from.r:from.l;
   const start=step>0?p.l:step<0?p.r:x;
-  const hint=dockHint && dockHint.key===dockKey(d) && now-dockHint.at<12000?dockHint.x:null;
-  const target=hint??clamp(start+(start<(l+r)/2?1:-1)*spacing*random(1,3),l,r);
-  const to=clamp(target,l,r);
-  const second=clamp(to+(to<(l+r)/2?1:-1)*spacing,l,r);
-  const left=Math.min(x,to,second)-size*.47, right=Math.max(x,to,second)+size*.54;
   const top=p.y-size*(step?1.65:.97);
-  const zone={x:left,y:top,w:right-left,h:Math.max(from.y,p.y)-top};
-  if (top<area().t || occupied(zone) || screen.island && intersects(zone,screen.island)) return null;
-  return {key:dockKey(d),to,second,step,edge,zone,manual,phase:'start'};
+  function route(to,second,ids) {
+    const left=Math.min(x,to,second)-size*.47, right=Math.max(x,to,second)+size*.54;
+    const zone={x:left,y:top,w:right-left,h:Math.max(from.y,p.y)-top};
+    if (top<area().t || occupied(zone) || screen.island && intersects(zone,screen.island)) return null;
+    return {...base,to,second,ids,step,edge,zone};
+  }
+  if (Array.isArray(d.items)) {
+    // 最近指过的图标优先，其次从能跑到的几个图标中选一个。空列表不能猜编号。
+    const pool=icons.filter(i=>midX(i)>=p.l && midX(i)<=p.r)
+      .sort((a,b)=>Math.abs(midX(a)-start)-Math.abs(midX(b)-start));
+    const first=preferred || pick(pool.slice(0,4));
+    for (const icon of [first,...pool]) {
+      if (!icon || !pool.includes(icon)) continue;
+      const to=midX(icon);
+      const other=pool.filter(i=>i.id!==icon.id && Math.abs(midX(i)-to)<=size*1.8)
+        .sort((a,b)=>Math.abs(midX(a)-to)-Math.abs(midX(b)-to))[0];
+      const trip=(other && route(to,midX(other),[icon.id,other.id])) || route(to,to,[icon.id]);
+      if (trip) return trip;
+    }
+    return null;
+  }
+  // 缺少明细的布局只保留本地玩球动画，绝不按估计位置拨图标。
+  if (p.r-p.l<60) return null;
+  const spacing=clamp(d.h*.83,36,82);
+  const l=p.l+Math.min(spacing*.55,(p.r-p.l)/4), r=p.r-(l-p.l);
+  const target=hint?.key===dockKey(d)?hint.x:start+(start<(l+r)/2?1:-1)*spacing*random(1,3);
+  const to=clamp(target,l,r);
+  return route(to,clamp(to+(to<(l+r)/2?1:-1)*spacing,l,r),null);
+}
+function trackDock(t) {
+  const d=screen.dock;
+  if (!t.ids) return t.key===dockKey(d) && !Array.isArray(d?.items);
+  if (!d || d.pos!==t.pos || size!==t.size) return false;
+  const icons=dockIcons(d);
+  const index=t.phase==='catch'||t.phase==='peek'?1:0;
+  const icon=icons.find(i=>i.id===t.ids[index]);
+  if (!icon) return false;
+  t.icon=icon;
+  if (t.side) {
+    t.zone=sideBox(d,icon);
+    return canPoke() && !!t.zone;
+  }
+  const p=floors().find(r=>r.kind==='dock');
+  if (!p || midX(icon)<p.l || midX(icon)>p.r) return false;
+  // 图标放大、排序、回弹都会更新 space。只跟随原编号，绝不改拨旁边的图标。
+  if (t.phase==='edge'||t.phase==='hop') return t.key===dockKey(d);
+  const goal=midX(icon);
+  if (Math.abs(p.y-y)>1 || Math.abs(goal-(index?t.second:t.to))>size*1.25) return false;
+  if (index) t.second=goal; else t.to=goal;
+  const other=icons.find(i=>i.id===t.ids[1]);
+  if (!index && other) t.second=midX(other);
+  const left=Math.min(x,goal)-size*.47;
+  t.zone={x:left,y:p.y-size*.97,w:Math.abs(goal-x)+size*1.01,h:size*.97};
+  if (screen.island && intersects(t.zone,screen.island)) return false;
+  if (state==='run') movement.to=goal;
+  else if (!grab && !t.hit) x=goal;
+  return true;
 }
 function startDock(manual=false) {
   const trip=dockRoute(manual);
@@ -500,7 +681,12 @@ function startDock(manual=false) {
   return true;
 }
 function dockStep(t) {
-  if (t.phase==='start' && t.step && Math.abs(x-t.edge)>1) {
+  if (t.side) {
+    if (t.phase==='start') { animate('emote','show_'+t.side); t.phase='show'; }
+    else if (t.phase==='show') { animate('emote','peek_'+t.side,1560); t.phase='tap'; }
+    else if (t.phase==='tap') { animate('emote','hide_'+t.side); t.phase='exit'; }
+    else return relax();
+  } else if (t.phase==='start' && t.step && Math.abs(x-t.edge)>1) {
     run(t.edge);
     t.phase='edge';
   } else if ((t.phase==='start'||t.phase==='edge') && t.step) {
@@ -514,18 +700,63 @@ function dockStep(t) {
   } else if (t.phase==='approach') {
     animate('emote','peek_top',1480);
     t.phase='tap';
-  } else if (t.phase==='tap') {
+  } else if (t.phase==='tap' && (!t.ids || t.ids.length>1)) {
     run(t.second);
     t.phase='catch';
+    t.hit=0;
   } else if (t.phase==='catch') {
     animate('emote','peek_top',1290);
     t.phase='peek';
   } else {
     heartsUntil=now+1050;
-    rememberMoment('刚趴在 Dock 边拨弄小球');
+    rememberMoment(t.hit?'刚伸爪拨了拨 Dock 图标':'刚趴在 Dock 边拨弄小球');
     return animate('emote',listening()?'groove':'wave');
   }
   dockTrip=t;
+}
+function hidePaw() {
+  if (pawVisible) paint('paw',null);
+  pawVisible=false;
+}
+function drawPaw() {
+  const t=dockTrip, icon=t?.icon;
+  if (!icon || !canPoke() || !['tap','peek'].includes(t.phase) || grab) {
+    hidePaw(); return Infinity;
+  }
+  const ms=now-began, contact=500;
+  if (ms<180 || ms>940) { hidePaw();return ms<180?180-ms:Infinity; }
+  const dx=t.pos===1?-1:t.pos===2?1:0, dy=t.side?0:1;
+  const reach=ms<contact?1-(1-(ms-180)/320)**2:1-clamp((ms-contact-90)/350,0,1)**2;
+  const r=clamp(size*.096,7,12);
+  const slide=(t.phase==='peek'?-1:1)*clamp((t.side?icon.h:icon.w)*.28,5,16);
+  // 只在接触瞬间拨一次。宿主负责弹簧动画和图标点击区域。
+  if (!t.hit && ms>=contact) {
+    t.hit=icon.id;
+    lastPoked=icon.id;
+    desk.dock.poke(icon.id,onDisplay({x:t.side?dx*3:slide,y:t.side?slide:3}));
+  }
+  if (!enabled('effects')) { hidePaw();return 32; }
+  const rim=t.side?(dx<0?t.zone.x:t.zone.x+size):y;
+  const ex=t.side?midX(icon)-dx*icon.w*.42:midX(icon);
+  const ey=t.side?midY(icon):midY(icon)-icon.h*.42;
+  const sx=t.side?rim-dx*r*1.5:x+(t.phase==='peek'?-1:1)*size*.16;
+  const sy=t.side?midY(icon)+size*.09:rim-r*.8;
+  const px=sx+(ex-sx)*reach, py=sy+(ey-sy)*reach;
+  const l=Math.floor(Math.min(sx,px)-r*2),top=Math.floor(Math.min(sy,py)-r*2);
+  const draw=[], op=(...a)=>draw.push(a.map(v=>typeof v==='number'?rounded(v):v).join(' '));
+  for(const [width,color] of [[1.6,'#AD6D55'],[1.3,'#FFF0DA']]) {
+    op('line',sx-l,sy-top,px-l,py-top,r*width,color);
+    op('circle',px-l,py-top,r*width*.69,color);
+  }
+  op('circle',px-l-dx*r*.14,py-top-dy*r*.14,r*.42,'#F49F91');
+  for(const a of [-.92,0,.92]) {
+    const u=dx*Math.cos(a)-dy*Math.sin(a),v=dy*Math.cos(a)+dx*Math.sin(a);
+    op('circle',px-l+r*u*.64,py-top+r*v*.64,r*.18,'#EE8E8C');
+  }
+  paint('paw',{x:l,y:top,w:Math.ceil(Math.abs(px-sx)+r*4+2),h:Math.ceil(Math.abs(py-sy)+r*4+2),
+    level:'top',hit:false,draw});
+  pawVisible=true;
+  return 24;
 }
 function hideYarn() {
   if (yarnVisible) paint('yarn',null);
@@ -533,7 +764,7 @@ function hideYarn() {
 }
 function drawYarn() {
   const t=dockTrip;
-  if (!t || !enabled('effects') || !['tap','catch','peek'].includes(t.phase)) {
+  if (!t || t.side || (t.ids && canPoke()) || !enabled('effects') || !['tap','catch','peek'].includes(t.phase)) {
     hideYarn();return Infinity;
   }
   const k=clamp((now-began)/(end-began),0,1);
@@ -698,7 +929,7 @@ function decide() {
   if (quiet) return relax(5000);
   if (visit) {
     if (listening()) return startMusic();
-    if (enabled('roam') && Math.random()<.54) return run();
+    if (!visit.part && enabled('roam') && Math.random()<.54) return run();
     return animate('emote',pick(['tail','wave','blink']));
   }
   if (listening()) return startMusic();
@@ -724,7 +955,24 @@ function decide() {
   animate('emote',pick(['blink','blink','tail','jump','wave','peekaboo']));
 }
 function advance() {
-  if (dockTrip && (dockTrip.key!==dockKey(screen.dock) || !enabled('dockplay') || quiet ||
+  if (journey && grab && !grab.moved) return;
+  if (journey) {
+    const dest=screenOf(journey.target);
+    const link=dest && !journey.arrived && seam(screen,dest);
+    if (!dest || dest.full || (!journey.arrived && (!link || link.dir!==journey.dir ||
+        link.out!==journey.out || link.into!==journey.into)) ||
+        (!journey.manual && (quiet || !enabled('roam') || !enabled('cross') || screen.idle || screen.saver))) {
+      sit(null,x);relax(1200);
+    }
+  }
+  if (state==='cross' && journey) return stepAcross(journey);
+  if (displays.length>1 && now>=nextCross && enabled('cross') && enabled('roam') &&
+      !quiet && !screen.idle && !screen.saver && !grab && !bubble && !panelOpen && !game &&
+      !perch && !visit && !chat.autoBusy && !chat.pending && ['rest','listen'].includes(state)) {
+    nextCross=now+15000;
+    if (travel(false)) return;
+  }
+  if (dockTrip && (!trackDock(dockTrip) || !enabled('dockplay') || quiet ||
       screen.idle || screen.saver || occupied(dockTrip.zone) || (!dockTrip.manual && !enabled('roam')))) {
     sit(null,x); relax(1400);
   }
@@ -739,7 +987,7 @@ function advance() {
   }
   if (visit && !grab && (now>=visit.until || screen.saver || screen.idle)) leaveTop();
   if (!dockTrip && now>=nextDock && !grab && !game && !visit && !bubble && !panelOpen &&
-      !quiet && enabled('dockplay') && enabled('roam') && screen.dock?.pos===0 &&
+      !quiet && enabled('dockplay') && enabled('roam') && screen.dock &&
       ['rest','listen'].includes(state)) {
     nextDock=now+18000;
     if (startDock()) return;
@@ -755,6 +1003,8 @@ function advance() {
     if (w) perch.ratio=(x-w.x)/w.w;
   }
   if (now < end || (grab && !grab.moved)) return;
+  if (visit?.part && state==='run') return animate('emote',visit.part.kind==='clock'?'wave':'tail');
+  if (journey) return nextLeg(journey);
   if (dockTrip) return dockStep(dockTrip);
   if (chase) return continueChase();
   switch (state) {
@@ -778,7 +1028,7 @@ function advance() {
 function updateLayout() {
   if (visit) return checkTop();
   size=desktopSize();
-  if (state==='hop') return;
+  if (state==='hop' || state==='cross') return;
   if (state==='pickup' || state==='drag' || state==='between') return;
   if (game) {
     const pos = edgePosition(game.site);
@@ -826,7 +1076,7 @@ function drawEffects(left,top) {
   }
   const interval=kind==='sleep'?150:80;
   const frame=Math.floor(now/interval), delay=interval-now%interval;
-  const key=[kind,frame,here,left,top,size].join('/');
+  const key=[kind,frame,screen.id,left,top,size].join('/');
   if (effectKey===key) return delay;
   const n=kind==='spark'?5:kind==='sleep'?2:3;
   const period=kind==='sleep'?3200:kind==='music'?2040:1370;
@@ -998,7 +1248,7 @@ function drawSpeech() {
   }
   const p=b.box, dots=b.wait?Math.floor(now/260)%3:0;
   const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b].join('/');
-  const pos=here+','+p.x+','+p.y;
+  const pos=[screen.id,p.x,p.y].join(',');
   if (b.key!==key || b.pos!==pos) {
     const patch={x:p.x,y:p.y};
     if (b.key!==key) Object.assign(patch,{w:p.w,h:p.h,hit:true,level:'desktop',draw:comicInk(b,p,dots)});
@@ -1018,7 +1268,7 @@ async function replyHere() {
   if (!enabled('talk') || chatProblem() || !chat.session) return chatTab();
   now=Date.now();
   if (game || visit) home();
-  if (state==='hop') sit(null,x);
+  if (state==='hop' || state==='cross') sit(null,x);
   if (!quiet && !bubble?.chat) {
     heartsUntil=now+950;
     animate('emote',listening()?'groove':pick(['wave','tail']));
@@ -1036,7 +1286,9 @@ async function replyHere() {
   try {
     if (!dims.every(Number.isSafeInteger)) throw Error('Invalid box');
     b.sessionId=Date.now();
-    const cmd=dialogCommand+dims.join(' ')+' '+tr('zh','en')+' -SessionId '+b.sessionId;
+    const origin=[screen.left,screen.top];
+    const display=origin.every(Number.isSafeInteger)?' -MonitorX '+origin[0]+' -MonitorY '+origin[1]:'';
+    const cmd=dialogCommand+dims.join(' ')+' '+tr('zh','en')+' -SessionId '+b.sessionId+display;
     result=JSON.parse(await desk.run(cmd,{timeout:60}));
     if (!['send','cancel'].includes(result?.action)) throw Error('Invalid input');
   } catch { failed=true; }
@@ -1099,15 +1351,17 @@ function draw() {
     const t = clamp((dt-305)/510,0,1);
     foot -= 4*t*(1-t)*clamp(y-area().t-size*.9,0,size*.55);
   }
-  const left = rounded(x-c.anchor[0]*size/320), top = rounded(foot-c.anchor[1]*size/320);
+  const sideBoxNow=dockTrip?.side && dockTrip.zone;
+  const left=sideBoxNow?sideBoxNow.x:rounded(x-c.anchor[0]*size/320);
+  const top=sideBoxNow?sideBoxNow.y:rounded(foot-c.anchor[1]*size/320);
   // 桌宠和气泡默认在应用窗口之下。拖动时原生窗口正捕获鼠标，不能切换
   // 它的层级（宿主会重建 HWND）。用透明的第 45 格保留捕获，另画可穿透的拎起姿势。
   const level=grab ? grab.level : visit ? 'top' : 'desktop';
   const carrying=!!grab?.moved && level==='desktop';
   const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*(lively()&&!visit?2.8:.8)) : 0;
   // 趴在底板上时裁掉底边，图标区域始终接收鼠标。
-  const visibleH=dockTrip && screen.dock && y<=screen.dock.y ? clamp(Math.floor(screen.dock.y-top),1,size) : size;
-  const pos = here+','+left+','+top, pic = [size,frame.id,near,level,carrying,visibleH].join('/');
+  const visibleH=dockTrip && !dockTrip.side && screen.dock && y<=screen.dock.y ? clamp(Math.floor(screen.dock.y-top),1,size) : size;
+  const pos = [screen.id,left,top].join(','), pic = [size,frame.id,near,level,carrying,visibleH].join('/');
   if (held && !carrying) { paint('held',null); held=false; }
   if (pic!==lastPic || pos!==lastPos) {
     const patch = {x:left,y:top};
@@ -1121,9 +1375,9 @@ function draw() {
     }
     lastPos=pos; lastPic=pic;
   }
-  let delay = Math.min(frame.delay/stride,end-now,drawButterfly(),drawYarn());
+  let delay = Math.min(frame.delay/stride,end-now,drawButterfly(),drawYarn(),drawPaw());
   if (lively() && action==='groove' && !visit && !quiet) delay=Math.min(delay,32);
-  if (state==='run' || state==='fall' || action==='jump' && dt>=300 && dt<815)
+  if (state==='run' || state==='cross' || state==='fall' || action==='jump' && dt>=300 && dt<815)
     delay = Math.min(delay,screen.saver ? 36 : 16);
   if (visit) delay=Math.min(delay,visit.until-now);
   delay=Math.min(delay,drawEffects(left,top));
@@ -1134,7 +1388,7 @@ function tick() {
   now=Date.now();
   if (!screen || screen.full) return;
   if (grab && now-grab.since>60000 && now-grab.last>30000) {
-    if (grab.moved) drop(x,y);
+    if (grab.moved) { rememberScreen();drop(x,y); }
     grab=null;
   }
   if (state==='sleep' && now>=napUntil && !(napKind==='idle' && (screen.idle || screen.saver))) wake();
@@ -1162,11 +1416,12 @@ function menu() {
     ['home','回到桌面','Back to desktop'],
     ['quiet',quiet?'恢复自动活动':'暂停自动活动',quiet?'Resume roaming':'Pause roaming']
   ];
+  if (displays.length>1) commands.splice(1,0,['nextscreen','去下一块屏幕','Move to next display']);
   return commands.map(([act,zh,en])=>({text:tr(zh,en),act}));
 }
 let menuKey='';
 function syncMenu() {
-  const key = [!!game,sleepy(),quiet,!!visit].join(',');
+  const key = [!!game,sleepy(),quiet,!!visit,displays.length].join(',');
   if (key===menuKey) return;
   menuKey=key;
   desk.menu(menu());
@@ -1178,7 +1433,9 @@ const energies=[tr('悠闲','Relaxed'),tr('适中','Normal'),tr('活泼','Playfu
 const levels=['0.55','1','1.6'];
 const switches=[
   ['roam','E7C1','随机跑动','Roam'],
+  ['cross','E7F8','自动跨屏跑动','Roam across displays'],
   ['dockplay','E7F4','在 Dock 边玩耍','Dock play'],
+  ['poke','E7C9','伸爪拨动图标','Poke Dock icons'],
   ['top','E74A','偶尔去顶栏散步','Visit the top bar'],
   ['pointer','E962','鼠标靠近与抚摸','Pointer and strokes'],
   ['listen','E7F6','跟我一起听歌','Listen along'],
@@ -1218,7 +1475,10 @@ function controls() {
         sprite(id,16,0,53),'text 0 52 85 20 13 c fg '+tr(zh,en)
       ]}
     ])},
-    ...shortcuts.map(([act,icon,zh,en])=>({tag:'cell',cols:4,act,icon,right:tr(zh,en)}))
+    ...shortcuts.map(([act,icon,zh,en])=>({tag:'cell',cols:4,act,icon,right:tr(zh,en)})),
+    {tag:'row',icon:'E7C9',act:'dockplay',text:tr('去 Dock 玩','Play by the Dock')},
+    ...(displays.length>1?[{tag:'row',icon:'E7F8',act:'nextscreen',
+      text:tr('去下一块屏幕','Move to next display'),right:(displays.indexOf(screen)+1)+' / '+displays.length}]:[])
   ];
 }
 // 聊天和主动搭话分别授权。最近四轮对话和临时密钥只存在当前插件实例内。
@@ -1533,8 +1793,8 @@ function chatAction(act,text='') {
 }
 // 模型只能选一个已知的宠物动作。模型文字不传给菜单、命令行或系统设置。
 const moves={
-  sleep:'睡觉',wake:'醒来',seek:'窗口捉迷藏',dock:'在 Dock 边玩球',run:'跑一圈',
-  butterfly:'扑蝴蝶',top:'去顶栏',perch:'坐窗沿',home:'回桌面',listen:'戴耳机',
+  sleep:'睡觉',wake:'醒来',seek:'窗口捉迷藏',dock:'和 Dock 图标玩',run:'跑一圈',
+  butterfly:'扑蝴蝶',top:'去顶栏',clock:'去时钟旁边',island:'去灵动岛旁边',cross:'跑到另一块屏幕',perch:'坐窗沿',home:'回桌面',listen:'戴耳机',
   wave:'挥爪',heart:'爱心',jump:'跳一下',tail:'摇尾巴',peek:'捂眼偷看'
 };
 const expressions=['wave','heart','jump','tail','peek'];
@@ -1546,8 +1806,10 @@ function requestedMove(text) {
     ['sleep',/^(?:睡觉|睡一觉|睡会儿?|睡一会儿?|打个盹|休息一下|go to sleep|sleep)$/],
     ['wake',/^(?:醒来?|醒醒|起床|wake up)$/],
     ['seek',/^(?:玩(?:个|一下)?)?(?:捉迷藏|躲猫猫|躲起来|藏起来|hide and seek)$/],
-    ['dock',/^(?:和|找|到)?dock(?:栏)?(?:上|边|旁|的)?(?:图标)?(?:玩|玩玩|玩耍|玩一下|玩球)?$/i],
+    ['dock',/^(?:拨一拨|拨动|拨拨|拍一拍|拍|玩玩|玩|和|找|到)?dock(?:栏)?(?:上|边|旁|的)?(?:图标)?(?:玩|玩玩|玩耍|玩一下|玩球)?$/i],
     ['butterfly',/^(?:抓|扑|追)(?:小)?蝴蝶$/],['top',/^(?:上)?顶栏(?:玩|散步)?$/],
+    ['clock',/^(?:到)?(?:顶栏)?时钟旁(?:边)?$/],['island',/^(?:到)?灵动岛旁(?:边)?$/],
+    ['cross',/^(?:跑|溜|换)?(?:到|去)?(?:另一[个块台]?屏幕?|副屏|下[个块]屏幕?|另一个显示器|另一台显示器)$/],
     ['perch',/^(?:坐|趴)(?:在|到|上)?窗沿(?:上)?$/],['home',/^(?:回来|回家|回到?桌面)$/],
     ['run',/^跑(?:一圈|两圈|跑|一下|步)$/],['listen',/^(?:听歌|听音乐|戴耳机)$/],
     ['jump',/^跳(?:一下|一跳|起来)$/],['tail',/^摇(?:摇)?尾巴$/],['wave',/^挥(?:挥)?(?:手|爪)$/]
@@ -1562,6 +1824,7 @@ function choices(automatic) {
     list.push('run');
     if (enabled('effects')) list.push('butterfly');
     if (dockRoute(false)) list.push('dock');
+    if (enabled('cross') && now>=nextCross && displays.some(v=>v!==screen && !v.full && !v.saver && !v.idle)) list.push('cross');
   }
   if (enabled('top') && !perch && topPaths().length) list.push('top');
   if (enabled('seek') && chooseSite(null)) list.push('seek');
@@ -1595,6 +1858,7 @@ function performMove(id,automatic) {
   if (sleepy()) relax();
   if (id==='seek' && !chooseSite(null)) return false;
   if (id==='perch' && !windows().some(w=>floorRange(w))) return false;
+  if (id==='cross') return travel(!automatic);
   if (id==='top' && !topPaths().length) return false;
   if (id==='dock' && !dockRoute(!automatic)) return false;
   if (id==='butterfly' && (!enabled('effects') || quiet)) return false;
@@ -1606,6 +1870,7 @@ function performMove(id,automatic) {
   else if (id==='butterfly') return beginChase(null,!automatic);
   else if (id==='perch') goPerch();
   else if (id==='top') return goTop(!automatic);
+  else if (id==='clock'||id==='island') return goTop(!automatic,null,id);
   else if (id==='listen') animate('preview','listen',clips.listen.ms*2);
   else if (id==='run') run();
   else if (expressions.includes(id)) {
@@ -1636,7 +1901,8 @@ function acceptResponse(clean,ctx) {
   }
   if (chosen && !acted) {
     reply=chosen==='seek'?tr('给我留些窗沿空隙，我才藏得住呀。','Leave me a little space around a window.') :
-      chosen==='dock'?tr('要露出底部 Dock，还要有空地让我跑过去哦。','I need a clear path to the bottom Dock.') :
+      chosen==='dock'?tr('要露出 Dock，还要有空地让我跑过去哦。','I need a clear path to the Dock.') :
+      chosen==='cross'?tr('没有其他可用的屏幕啦。','No other available display.') :
       chosen==='wake'?tr('已经醒啦！','I’m awake!'):
       tr('现在不太方便，给我留一点空地再试试吧。','I need an open spot to do that.');
   }
@@ -1742,10 +2008,12 @@ async function sendChat(user,background=false,pickNow=false) {
 }
 
 function panel(force=false) {
-  const key=[page,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island].join(',');
+  const key=[page,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island,
+    displays.length,displays.indexOf(screen),!!journey,!!dockTrip].join(',');
   if (!force && key===panelKey) return;
   panelKey=key;
   const status = game ? tr('找到 '+game.score+' / 5','Found '+game.score+' / 5') :
+    journey ? tr('跨屏跑动','Crossing') : dockTrip ? tr('在 Dock 玩','Dock play') :
     sleepy() ? tr('睡着了','Sleeping') : quiet ? tr('安静陪伴','Paused') :
     state==='listen' || state==='preview' ? tr('一起听歌','Listening') :
     visit ? (visit.path.island ? tr('灵动岛旁','By the island') : tr('顶栏散步','Top bar')) :
@@ -1783,22 +2051,26 @@ desk.on('media', e=>{
 desk.on('space', s=>{
   now = Date.now();
   layoutRevision++;
-  const initial = !screen, wasFull = screen?.full, oldIdle=screen?.idle, was=here;
-  settle(s);
-  s=screen;
-  // 所在的屏拔掉或插回来了，不是主人拖的
-  const moved = !initial && was!==here;
+  const initial = !screen, wasFull = screen?.full, oldIdle=screen?.idle;
+  displays=Array.isArray(s.screens)?s.screens.filter(v=>v?.id && v.w>0 && v.h>0):[];
+  const desired=grab?.moved?screen.id:wanted;
+  s=screenOf(desired) || displays.find(v=>v.home) || displays[0] || s;
+  if (!initial && screen.id!==s.id) changeScreen(s);
+  if (editor && (screen.left!==s.left || screen.top!==s.top || screen.w!==s.w || screen.h!==s.h)) hush();
+  screen=s;
+  syncMenu();
   if (s.full) {
+    if (journey) relax();
     interaction++;
     clearTimeout(tickId);
     grab=gaze=null;
     leaveTop();
     erase();
+    if (panelOpen) panel();
     return;
   }
   if (initial) x=s.w*.76;
-  if (moved) home();
-  else if (wasFull && (game || state==='pickup' || state==='drag' || state==='fall')) home();
+  if (wasFull && (game || state==='pickup' || state==='drag' || state==='fall')) home();
   updateLayout();
   if (oldIdle && !s.idle && sleepy() && napKind==='idle' && !s.saver) wake();
   if (s.idle && !oldIdle && game && !game.manual) home();
@@ -1812,26 +2084,27 @@ desk.on('space', s=>{
 desk.on('layer', e=>{
   if (!screen || screen.full) return;
   now=Date.now();
+  const dragging=e.name==='kitten' && grab && (e.type==='move'||e.type==='up') && e.button===0;
+  if (!dragging && e.screen && e.screen!==screen.id) return;
+  if (dragging && e.over && Number.isFinite(e.over.x) && Number.isFinite(e.over.y)) {
+    const target=screenOf(e.over.screen);
+    if (target && !target.full) {
+      if (target!==screen) changeScreen(target,true);
+      e={...e,x:e.over.x,y:e.over.y};
+    } else if (e.screen!==screen.id) {
+      if (e.type==='move') return;
+      e={...e,x,y};
+    }
+  }
   if (e.name==='message') return speechEvent(e);
   if (e.name!=='kitten') return;
   if (['near','far','wheel'].includes(e.type)) {
-    if (e.type==='wheel' && state==='hop') return;
+    if (e.type==='wheel' && (state==='hop'||state==='cross')) return;
     pointerEvent(e);
     tick();
     return;
   }
   if (e.button!==0) return;
-  // 拖过屏幕边缘时，鼠标在哪块屏就按哪块屏算；过不去就停在边上。
-  let px=e.x, py=e.y;
-  if (e.over) {
-    if (e.over.screen!==here && grab?.moved) cross(e.over.screen);
-    if (e.over.screen===here) { px=e.over.x; py=e.over.y; }
-    else if (e.screen!==here) {
-      // 刚换过屏，这一条还是按旧屏算的
-      if (e.type!=='up') return;
-      px=x; py=y;
-    }
-  }
   if (e.type==='down') {
     interaction++;
     if (chat.autoBusy) {
@@ -1842,11 +2115,11 @@ desk.on('layer', e=>{
       panel(true);
     }
     gaze=null;
-    grab={x:e.x,y:e.y,since:now,last:now,moved:false,level:visit?'top':'desktop'};
-  } else if (e.type==='move' && grab) {
+    grab={screen:screen.id,x:e.x,y:e.y,since:now,last:now,moved:false,level:visit?'top':'desktop'};
+  } else if (grab && (e.type==='move' || e.type==='up' && (grab.moved || grab.screen!==screen.id) && e.over)) {
     grab.last=now;
     if (!grab.moved) {
-      if (Math.hypot(e.x-grab.x,e.y-grab.y)<5) return;
+      if (grab.screen===screen.id && Math.hypot(e.x-grab.x,e.y-grab.y)<5) return;
       lastTap=null;
       if (bubble?.chat) hush();
       game=perch=visit=null;
@@ -1855,22 +2128,23 @@ desk.on('layer', e=>{
       animate('pickup','pickup');
       say('飞起来啦！','Wheee!',1200);
     }
-    x=clamp(px,size*.38,screen.w-size*.43);
+    x=clamp(e.x,size*.38,screen.w-size*.43);
     const island=screen.island;
     const avoid = island && x+size*.43>island.x && x-size*.38<island.x+island.w;
     const top=Math.max(area().t,avoid?island.y+island.h:0);
-    y=clamp(py,top+size*.105,screen.h-size*.84);
-  } else if (e.type==='up' && grab) {
+    y=clamp(e.y,top+size*.105,screen.h-size*.84);
+  }
+  if (e.type==='up' && grab) {
     const moved=grab.moved;
     const click=Math.hypot(e.x-grab.x,e.y-grab.y)<5;
     grab=null;
     if (moved) {
-      if (wanted!==kept) desk.storage.set('screen',kept=wanted);
+      rememberScreen();
       const b=screen.bar;
-      if (!(b && py<=b.y+b.h+3 && goTop(true,px))) drop(x,y);
+      if (!(b && e.y<=b.y+b.h+3 && goTop(true,e.x))) drop(x,y);
     }
     else if (click && state!=='fall') {
-      if (state==='hop') sit(null,x);
+      if (state==='hop' || state==='cross') sit(null,x);
       if (aiEnabled() && !game && !sleepy()) {
         lastTap=null;
         if (!editor && !chat.pending && !chat.autoBusy && !chat.prompting) return replyHere();
@@ -1883,7 +2157,7 @@ desk.on('layer', e=>{
         pet();
       }
     }
-  } else return;
+  } else if (!grab) return;
   tick();
 });
 desk.on('act',({act,text})=>{
@@ -1897,11 +2171,17 @@ desk.on('act',({act,text})=>{
   if (act==='energy' && energies.includes(text)) return desk.set('energy',levels[energies.indexOf(text)]);
   if (switches.some(([name])=>act==='pref_'+name) && ['0','1'].includes(text))
     return desk.set(act.slice(5),text);
+  if (act==='nextscreen' && screen && !grab && displays.length>1) {
+    now=Date.now();
+    interaction++;
+    if (!travel(true)) say('其他屏幕正在全屏','Other displays are fullscreen');
+    return tick();
+  }
   if (!screen || screen.full || grab) return;
   now=Date.now();
   interaction++;
   if (bubble?.chat && act!=='pet') hush();
-  if (state==='hop') { sit(null,x); relax(); }
+  if (state==='hop' || state==='cross') { sit(null,x); relax(); }
   if (act==='quiet') {
     quiet=!quiet;
     if (quiet && (game || state==='run' || visit)) home();
@@ -1917,7 +2197,7 @@ desk.on('act',({act,text})=>{
     if (act==='listen') animate('preview','listen',clips.listen.ms*2);
     if (act==='perch') goPerch();
     if (act==='run') run();
-    if (act==='dockplay' && !startDock(true)) say('需要露出底部 Dock 和空地哦','I need room by the Dock');
+    if (act==='dockplay' && !startDock(true)) say('需要露出 Dock 和空地哦','I need room by the Dock');
     if (act==='jump') animate('emote','jump');
     if (act==='butterfly') {
       leaveTop();

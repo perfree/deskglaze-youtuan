@@ -22,7 +22,7 @@ $file = Join-Path $dir.FullName 'dialog-test.ps1'
 [IO.File]::WriteAllText($file,$src.Replace('$timer.Start()',$probe),[Text.UTF8Encoding]::new($true))
 foreach ($width in 150,210,246) {
     $id = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-    $out = & powershell.exe -NoProfile -NoLogo -NonInteractive -STA -File $file 240 1230 $width 25 2048 1280 zh -SessionId $id
+    $out = & powershell.exe -NoProfile -NoLogo -NonInteractive -STA -File $file 240 1230 $width 25 2048 1280 zh -SessionId $id -MonitorX 0 -MonitorY 0
     $res = $out | ConvertFrom-Json
     if ($LASTEXITCODE -or $res.action -ne 'send' -or $res.text -ne '喵') { throw "Editor failed for width $width" }
     Write-Output "Verified $width x 25 row, textbox, button and Chinese input."

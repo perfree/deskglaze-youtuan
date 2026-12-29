@@ -1,5 +1,5 @@
 # Exercise the real QuickJS host using two test-owned Win32 windows.
-# Run from PowerShell 7, with a path to DeskGlaze supporting API 5.
+# Run from PowerShell 7, with a path to DeskGlaze supporting API 8.
 param([Parameter(Mandatory)][string] $Exe)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
@@ -66,7 +66,7 @@ try {
         $null=$win.Handle
     }
     $started=$child.Start()
-    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=5;perms=@('layer','layout','media','net','run')}
+    Send-HostPacket @{t='load';id='youtuan';dir=$root;data=$data;file='main.js';sets=@{};lang='zh';api=8;perms=@('layer','layout','media','net','run')}
     Send-Layout $windows
     $boot=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite *'}
     if ($boot.w -ne 128 -or $boot.level -ne 'desktop') {throw 'Unexpected initial layer'}
@@ -133,6 +133,22 @@ try {
     Send-PetEvent 'layer' @{name='kitten';type='wheel';delta=-1}
     $null=Read-PetUpdate {param($v) $v.draw[0] -like 'sprite * 15 cat0.png'}
     Write-Output 'Playback, pause, pointer and wheel events passed.'
+    # Supply a synthetic pair of adjacent monitors to the real QuickJS host.
+    $main=@{id='first';home=$true;left=0;top=0;w=800;h=640;scale=1.5;windows=@()}
+    $side=@{id='second';home=$false;left=1200;top=0;w=800;h=760;scale=1;windows=@()}
+    Send-PetEvent 'space' @{w=800;h=640;screens=@($main,$side)}
+    Send-PetEvent 'act' @{act='home'}
+    Send-PetEvent 'act' @{act='nextscreen'}
+    $null=Read-PetUpdate {param($v) $v.screen -eq 'second' -and $v.level -eq 'desktop'}
+    Send-PetEvent 'layer' @{name='kitten';type='down';button=0;screen='second';x=55;y=670}
+    $point=@{screen='first';x=555;y=245}
+    foreach ($kind in 'move','up') {
+        Send-PetEvent 'layer' @{name='kitten';type=$kind;button=0;screen='second';x=-367;y=367;over=$point}
+    }
+    $null=Read-PetUpdate {param($v) $v.screen -eq 'first' -and $v.hit -eq $false} 'held'
+    # The landing pose anchors 140 of 320 units from its left edge.
+    $null=Read-PetUpdate {param($v) $v.screen -eq 'first' -and $v.level -eq 'desktop' -and $v.x -eq (555 - 128*140/320)}
+    Write-Output 'Mixed-DPI run and return drag passed.'
     Send-HostPacket @{t='unload';id='youtuan'}
 } finally {
     foreach ($win in $windows) {$win.Dispose()}

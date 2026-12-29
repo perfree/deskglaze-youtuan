@@ -17,8 +17,9 @@ function harness(layout=screen(), settings={}, fetch, storage=new Map(), run, st
   const math=Object.create(Math);
   math.random=()=>((seed=seed*16807%2147483647)/2147483647);
   let panel=[];
-  const opened=[];
+  const opened=[], pokes=[];
   const desk={
+    dock:{poke:(id,by)=>pokes.push({id,...by,at:time})},
     lang:'zh',settings,storage,run,readText:read,bar(){},panel(v){panel=v},menu(){},open(t){opened.push(t)},
     set(k,v){settings[k]=String(v);handlers.set(settings)},
     on:(name,f)=>{handlers[name]=f},
@@ -47,7 +48,7 @@ function harness(layout=screen(), settings={}, fetch, storage=new Map(), run, st
   }
   const event=(type,x=700,y=350,button=0)=>handlers.layer({name:'kitten',type,x,y,button});
   handlers.space(layout);
-  return {read:code=>vm.runInContext(code,env),elapse,layers,storage,layout,handlers,event,opened,
+  return {read:code=>vm.runInContext(code,env),elapse,layers,storage,layout,handlers,event,opened,pokes,
     click(){event('down');event('up')},act:(act,text)=>handlers.act({act,text}),count:()=>count,
     panel:()=>panel,
     set(patch){Object.assign(settings,patch);handlers.set(patch)}};
@@ -271,7 +272,7 @@ test('panel uses six illustrated cards, four icon shortcuts and native settings'
   for(const c of cells) assert(c.icon && c.cols===4 && c.right.length<5);
   h.act('page','偏好设置');
   const switches=h.panel().filter(e=>e.tag==='switch');
-  assert.equal(switches.length,10);
+  assert.equal(switches.length,12);
   assert(switches.some(e=>e.act==='pref_dockplay'));
   for(const e of switches)assert(e.icon && e.text.length<13);
   h.act('pref_top','0');h.act('size','152');h.act('energy','活泼');
@@ -964,6 +965,7 @@ test('pointer play respects cooldown, settings, windows, chat, battery and exist
     assert.equal(h.read('chase'),null,why);
   }
 });
+
 // 两块屏：主位 1600×1000，左边一块 1280×720。
 const twin=(patch={})=>{
   const main=screen();
@@ -976,7 +978,7 @@ test('dragging carries the pet to another screen, where it lives and is remember
   assert.equal(h.layers.kitten.screen,'aa');
   over(h,'down','aa',800,500);over(h,'move','aa',700,500);
   over(h,'move','aa',-200,400,{screen:'bb',x:980,y:300});
-  assert.equal(h.read('here'),'bb');
+  assert.equal(h.read('screen.id'),'bb');
   assert.equal(h.layers.kitten.screen,'bb');assert.equal(h.layers.held.screen,'bb');
   assert.equal(h.read('x'),980);
   // 换屏前就在路上的旧消息：以 over 为准
@@ -1009,7 +1011,160 @@ test('only full screen on its own screen hides the pet, and it is not dragged on
   const g=harness(twin({side:{full:true}}));
   over(g,'down','aa',800,500);over(g,'move','aa',700,500);
   over(g,'move','aa',-200,400,{screen:'bb',x:980,y:300});
-  assert.equal(g.read('here'),'aa');assert(g.read('x')>0 && g.read('x')<100);
+  assert.equal(g.read('screen.id'),'aa');assert(g.read('x')>0 && g.read('x')<100);
   over(g,'up','aa',-200,400,{screen:'bb',x:980,y:300});g.elapse(1500);
   assert.equal(g.layers.kitten.screen,'aa');
+});
+
+function dual() {
+  const items=[{kind:'app',id:33,x:750,y:939,w:50,h:50},{kind:'group',id:77,x:810,y:939,w:50,h:50}];
+  const home={...screen(),id:'home',left:0,top:0,home:true,windows:[]};
+  home.dock.items=items;
+  const other={...screen(),id:'other',left:-1600,top:180,scale:1,windows:[]};
+  other.dock.items=items.map(i=>({...i}));
+  return {...home,screens:[home,other]};
+}
+const opts17={size:72,energy:1.6,top:0,nap:0,seek:0,talk:0};
+test('panel responds to attached displays and offers an immediate return from a full screen',()=>{
+  const h=harness(screen(),opts17);
+  h.handlers.show();
+  assert(h.panel().some(v=>v.act==='dockplay' && v.icon));
+  assert(!h.panel().some(v=>v.act==='nextscreen'));
+  const pair=dual();pair.screens[0].full=true;
+  h.handlers.space(pair);
+  assert(h.panel().some(v=>v.act==='nextscreen' && v.icon && v.right==='1 / 2'));
+  h.act('nextscreen');
+  assert.equal(h.layers.kitten.screen,'other');
+  assert(h.panel().some(v=>v.act==='nextscreen' && v.right==='2 / 2'));
+  assert.equal(h.read("requestedMove('跑到另一块屏幕')"),'cross');
+  assert.equal(h.read("requestedMove('去灵动岛旁边')"),'island');
+});
+test('natural roaming reaches both screens without manual commands or timer overrides',()=>{
+  const h=harness(dual(),opts17);
+  const stops=['home'];
+  for(let i=0;i<1800;i++){
+    h.elapse(100);
+    if(stops.at(-1)!==h.layers.kitten.screen)stops.push(h.layers.kitten.screen);
+  }
+  assert.deepEqual(stops.slice(0,3),['home','other','home']);
+});
+test('stacked displays use a landing animation and leave the previous Dock alone',()=>{
+  const pair=dual(),other=pair.screens[1];
+  other.left=0;other.top=-1000;
+  const h=harness(pair,opts17);
+  h.act('dockplay');h.act('nextscreen');assert.equal(h.read('state'),'fall');
+  assert.equal(h.layers.kitten.screen,'other');h.elapse(3200);
+  assert(!h.layers.paw);assert.deepEqual(h.pokes,[]);
+});
+function until(h,expr,limit=20000) {
+  for(let i=0;i<limit && !h.read(expr);i+=40)h.elapse(40);
+  assert(h.read(expr),expr+' in '+h.read('[screen.id,state,x,y,dockTrip?.phase].join("/")'));
+}
+test('automatic journeys run both directions across a negative origin, mixed DPI and two docks',()=>{
+  const h=harness(dual(),opts17);
+  h.read('nextCross=0;nextDock=nextHunt=Infinity;relax();tick()');
+  until(h,"state==='cross' && !journey.arrived");
+  assert.equal(h.read('journey.out'),1177/1.5);
+  until(h,"screen.id==='other'");
+  assert.equal(h.layers.kitten.screen,'other');
+  assert.equal(h.read('y'),997);
+  until(h,"!journey && state==='run'");
+  assert.equal(h.read('action'),'run_left');
+  h.read('nextCross=0;relax();tick()');
+  until(h,"screen.id==='home'");
+  assert.equal(h.layers.kitten.screen,'home');
+  assert.equal(h.read('movement.base'),1177/1.5);
+  assert.equal(h.storage.has('screen'),false);
+});
+test('switches, quiet, fullscreen, unplug during crossing and layout fallback',()=>{
+  for(const mode of ['cross','roam','full','quiet','idle']) {
+    const s=dual(), h=harness(s,{...opts17,...(['cross','roam'].includes(mode)?{[mode]:0}:{})});
+    if(mode==='quiet')h.act('quiet');
+    if(mode==='idle')s.screens[0].idle=true;
+    if(mode==='full')s.screens[1].full=true;
+    h.read('nextCross=0;relax();tick()');
+    assert.equal(h.read('journey'),null);
+  }
+  const s=dual(),h=harness(s,opts17);
+  h.act('nextscreen');until(h,"state==='cross'");
+  h.handlers.space({...s,screens:s.screens.slice(0,1)});
+  assert.equal(h.read('journey'),null);assert.equal(h.layers.kitten.screen,'home');
+  h.handlers.space(s);h.act('nextscreen');until(h,"screen.id==='other'");
+  assert.equal(h.storage.get('screen'),'other');
+  h.handlers.space({...s,screens:s.screens.slice(0,1)});
+  assert.equal(h.layers.kitten.screen,'home');assert.equal(h.layers.kitten.w,72);
+});
+test('over carries kitten and private chat to other display, remembers manual selection, ignores stale near events',async()=>{
+  const s=dual(),cmds=[];
+  const h=harness(s,{...opts17,talk:1,...aiSettings()},undefined,new Map(),async cmd=>{cmds.push(cmd);return '{"action":"cancel"}'});
+  h.event('down');
+  const send=(type,x)=>h.handlers.layer({name:'kitten',type,x:-700,y:50,button:0,screen:'home',over:{screen:'other',x,y:400}});
+  send('move',601);
+  assert.equal(h.layers.held.screen,'other');assert.equal(h.read('x'),601);
+  send('up',610);h.elapse(1400);
+  assert(!h.layers.held);assert.equal(h.read('x'),610);
+  assert.equal(h.storage.get('screen'),'other');
+  h.handlers.space({...s,screens:[{...s.screens[0],full:true},s.screens[1]]});
+  assert.equal(h.layers.kitten.screen,'other');assert.equal(h.layers.kitten.w,72);
+  h.handlers.layer({name:'kitten',type:'near',screen:'home',x:774,y:955});
+  assert.equal(h.read('dockHint'),null);
+  openChat(h);h.act('chat_anonymous');h.handlers.hide();h.act('speak');
+  assert.equal(h.layers.message.screen,'other');
+  assert.match(cmds[0],/-MonitorX -1600 -MonitorY 180$/);
+  const again=harness(s,opts17,undefined,h.storage);
+  assert.equal(again.layers.kitten.screen,'other');
+});
+test('real icon ids survive magnification, reorder and coincident apps on a second screen',()=>{
+  const s=dual(), h=harness(s,opts17,undefined,new Map([['screen','other']]));
+  h.event('near',771,945);h.act('dockplay');
+  until(h,"dockTrip?.phase==='tap'");
+  const icons=s.screens[1].dock.items;
+  icons.reverse();icons[1].x+=12;icons[1].w+=6;
+  h.handlers.space(s);h.elapse(330);
+  assert.equal(h.layers.paw.screen,'other');assert.equal(h.layers.paw.hit,false);
+  assert.equal(h.read('x'),790);
+  for(let i=0;i<16;i++){h.elapse(30);h.handlers.space(s)}
+  h.elapse(3600);
+  assert.deepEqual(h.pokes.map(v=>v.id),[33,77]);
+  assert(h.pokes.every(v=>v.screen==='other'));
+  assert(h.pokes[0].x>0&&h.pokes[1].x<0);
+  assert(!h.layers.paw && !h.layers.yarn);
+});
+test('no stale icon poke after removal, occlusion, disabling, idle, or new drag',()=>{
+  for(const mode of ['remove','cover','disable','idle','drag','settings']) {
+    const s=dual(),h=harness(s,{...opts17}),a=s.screens[0];
+    if(mode==='settings')a.dock.items.forEach(i=>i.kind='settings');
+    h.act('dockplay');
+    if(mode!=='settings') until(h,"dockTrip?.phase==='tap'");
+    if(mode==='remove')a.dock.items=[];
+    if(mode==='cover')a.windows=[{x:0,y:0,w:a.w,h:990}];
+    if(mode==='disable')h.set({poke:0});
+    if(mode==='idle')a.idle=true;
+    if(mode==='drag'){h.event('down');h.event('move',520,400)}
+    h.handlers.space(s);h.elapse(4200);
+    assert.deepEqual(h.pokes,[],mode);assert(!h.layers.paw);
+  }
+});
+test('both side docks poke along the vertical axis, ignoring tray buttons',()=>{
+  for(const pos of [1,2]){
+    const s=dual(),a=s.screens[0],x=pos===1?0:1530;
+    a.dock={pos,x,y:300,w:70,h:440,items:[{id:50,kind:'app',x:x+10,y:387,w:50,h:50}]};
+    const h=harness(s,opts17);h.act('dockplay');h.elapse(3500);
+    assert.equal(h.pokes.length,1);
+    assert.equal(h.pokes[0].x,pos===1?-3:3);
+    assert(h.pokes[0].y>6);
+  }
+});
+test('top bar parts use display-local bounds, track the same app and yield to expanded buttons',()=>{
+  const s=dual(),a=s.screens[0];
+  const icon={kind:'app',id:77,x:1100,y:2,w:70,h:28};
+  a.bar={x:300,y:0,w:1200,h:32,items:[{x:800,w:70}],parts:[icon,{...icon,kind:'clock',id:13,x:1330}]};
+  const h=harness(s,opts17);
+  h.read('lastPoked=77');h.act('top');h.elapse(2900);
+  assert.equal(h.read('visit.part.id'),77);assert(h.layers.kitten.x+30<=icon.x || h.layers.kitten.x>=icon.x+70);
+  const x=h.layers.kitten.x;
+  a.bar.parts.push({...icon,id:55,x});h.handlers.space(s);
+  assert.equal(h.read('visit'),null);
+  assert(h.read("performMove('clock',false)"));assert.equal(h.read('visit.part.kind'),'clock');
+  assert.equal(h.pokes.length,0);
 });

@@ -5,6 +5,7 @@ param(
     [int]$ScreenWidth, [int]$ScreenHeight,
     [ValidateSet('zh','en')][string]$Language = 'zh',
     [Parameter(Mandatory)][long]$SessionId,
+    [int]$MonitorX, [int]$MonitorY,
     [switch]$Close
 )
 $ErrorActionPreference = 'Stop'
@@ -28,8 +29,19 @@ try {
     $signal = [Threading.EventWaitHandle]::new($false,'ManualReset',$eventName)
     Add-Type -AssemblyName System.Windows.Forms
     Add-Type -AssemblyName System.Drawing
+    $point = [Windows.Forms.Cursor]::Position
+    if ($PSBoundParameters.ContainsKey('MonitorX') -and $PSBoundParameters.ContainsKey('MonitorY')) {
+        # DeskGlaze sends the physical origin of the pet's own display.
+        Add-Type -Namespace Youtuan -Name Display -MemberDefinition @'
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        public static extern System.IntPtr SetThreadDpiAwarenessContext(System.IntPtr context);
+'@
+        [void][Youtuan.Display]::SetThreadDpiAwarenessContext([IntPtr](-4))
+        $point = [Drawing.Point]::new(($MonitorX+1), ($MonitorY+1))
+    }
     [Windows.Forms.Application]::EnableVisualStyles()
-    $bounds = [Windows.Forms.Screen]::FromPoint([Windows.Forms.Cursor]::Position).Bounds
+    $bounds = [Windows.Forms.Screen]::FromPoint($point).Bounds
+    if (!$bounds.Contains($point)) { throw 'Display disconnected' }
     # Screen coordinates use the same DPI virtualization as this process.
     $sx = $bounds.Width / $ScreenWidth
     $sy = $bounds.Height / $ScreenHeight

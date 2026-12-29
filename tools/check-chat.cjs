@@ -84,7 +84,7 @@ function run(restore) {
   });
   start=Date.now();
   const sets={ai:'1',proactive:'1',interval:'5',style:'aloof',endpoint:'http://127.0.0.1:'+server.address().port+'/v1',model:'local-fixture'};
-  send({t:'load',dir,data,file:'main.js',sets,lang:'zh',api:5,perms:['net','layer','layout','media','run']});
+  send({t:'load',dir,data,file:'main.js',sets,lang:'zh',api:8,perms:['net','layer','layout','media','run']});
   event('space',{w:1800,h:1150,windows:[{id:'private-test',x:50,y:200,w:640,h:400}]});
   if(!restore){event('show',{});act('page','聊天');act('chat_secure')}
   else event('media',{playing:true,title:'private-test'});
