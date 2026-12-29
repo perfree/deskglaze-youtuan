@@ -6,6 +6,7 @@ param(
     [ValidateSet('zh','en')][string]$Language = 'zh',
     [Parameter(Mandatory)][long]$SessionId,
     [int]$MonitorX, [int]$MonitorY,
+    [ValidateSet('cat','midnight','fox')][string]$Skin = 'cat',
     [switch]$Close
 )
 $ErrorActionPreference = 'Stop'
@@ -56,7 +57,12 @@ try {
     $form.ShowInTaskbar = $false
     $form.StartPosition = 'Manual'
     $form.AutoScaleMode = 'None'
-    $form.BackColor = [Drawing.ColorTranslator]::FromHtml('#FFE7DA')
+    $palette = @{
+        cat = @('#FFE7DA','#563832','#B65155')
+        midnight = @('#DBE5FF','#232D51','#475CCA')
+        fox = @('#FFE3C7','#513327','#AF461C')
+    }[$Skin]
+    $form.BackColor = [Drawing.ColorTranslator]::FromHtml($palette[0])
     $form.Font = $font
     # SetBounds alone may impose the system minimum tracking height (54 px
     # for a 25 px row). Limit the native window AND clip its painted region.
@@ -69,14 +75,14 @@ try {
     $inputBox.AccessibleName = $form.Text
     $inputBox.BorderStyle = 'None'
     $inputBox.BackColor = $form.BackColor
-    $inputBox.ForeColor = [Drawing.ColorTranslator]::FromHtml('#563832')
+    $inputBox.ForeColor = [Drawing.ColorTranslator]::FromHtml($palette[1])
     $inputBox.MaxLength = 240
     $inputBox.Font = $font
     $send = [Windows.Forms.Button]::new()
     $send.Text = if ($zh) { '发送' } else { 'Send' }
     $send.FlatStyle = 'Flat'
     $send.FlatAppearance.BorderSize = 0
-    $send.BackColor = [Drawing.ColorTranslator]::FromHtml('#B65155')
+    $send.BackColor = [Drawing.ColorTranslator]::FromHtml($palette[2])
     $send.ForeColor = [Drawing.Color]::White
     $send.Cursor = [Windows.Forms.Cursors]::Hand
     $send.DialogResult = 'OK'

@@ -6,7 +6,9 @@ import { crc32 } from 'node:zlib';
 import { createHash } from 'node:crypto';
 
 const ID = 'youtuan';
-const FILES = ['plugin.ini', 'main.js', 'vault.ps1', 'dialog.ps1', 'clips.json', 'LICENSE.txt', ...Array.from({ length: 7 }, (_, n) => 'cat'+n+'.png')];
+const sheets = (id,length) => Array.from({length},(_,n)=>id+n+'.png');
+const FILES = ['plugin.ini', 'main.js', 'vault.ps1', 'dialog.ps1', 'clips.json', 'LICENSE.txt',
+  ...sheets('cat',7),...sheets('midnight',3),...sheets('fox',3)];
 const PICS = ['icon.png', 'preview.jpg', 'preview.png'];
 
 const root = path.resolve(import.meta.dirname, '..'), out = path.join(root, 'dist'), errs = [], bad = (c, m) => { if (c) errs.push(m); };
@@ -17,11 +19,12 @@ const files = FILES.flatMap(name => {
   bad(!/^(?!\.)[A-Za-z0-9_.-]{1,64}(?<!\.)$/.test(name), `${name}：文件名只能用字母、数字、-、_ 和 .`);
   bad(!/\.(ini|js|ps1|py|lua|txt|json|md|svg|png|jpg|ico)$/i.test(name), `${name}：不支持这种文件`);
   const data = fs.readFileSync(p);
-  bad(data.length > 1 << 20, `${name} 超过 1 MB`);
+  if (!name.endsWith('.png')) bad(data.length > 1 << 20, `${name} 超过 1 MB`);
   return [{ name, data }];
 }).sort((a, b) => a.name < b.name ? -1 : 1);
 bad(files.length > 20, '最多 20 个文件');
-bad(files.reduce((n,f)=>n+f.data.length,0) > 8*1024*1024 - 4096, '安装包超过 8 MB');
+// DeskGlaze 0.2.6 catalog.rs 与独立仓库商店按解包总量限制图片。
+bad(files.reduce((n,f)=>n+f.data.length,0) > 20*1024*1024, '解包后超过 20 MB');
 const ini = files.find(f => f.name === 'plugin.ini')?.data.toString('utf8') ?? '', get = k => ini.split(/\r?\n/).find(l => l.startsWith(k + '='))?.slice(k.length + 1).trim() ?? '';
 for (const k of ['name', 'desc', 'author', 'version', 'api']) bad(!get(k), `plugin.ini 缺少 ${k}=`);
 const v = get('version');

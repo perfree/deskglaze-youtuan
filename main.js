@@ -1,5 +1,5 @@
 // 釉团 · DeskGlaze API 8。所有坐标均为所在屏幕的逻辑像素。
-// 精灵的锚点按原始 320 格计算。4×4 图集中的帧已处理好方向和窗口裁切。
+// 三款外观共用 320 坐标系、帧号与动作时序。图集已处理好方向和窗口裁切。
 'use strict';
 const clips = JSON.parse(desk.readText('clips.json'));
 for (const c of Object.values(clips)) c.ms = c.frames.reduce((sum, f) => sum + f[1], 0);
@@ -11,7 +11,26 @@ const enabled = key => String(desk.settings[key] ?? 1) !== '0';
 const energy = () => clamp(+desk.settings.energy || 1, 0.5, 1.8);
 const lively = () => energy()>=1.35;
 const rounded = x => Math.round(x * 10) / 10;
-const sprite = (id, x, y, size) => ['sprite',x,y,size,size,4,4,id%16,'cat'+Math.floor(id/16)+'.png'].join(' ');
+// 外观只从固定列表取值，任何设置或聊天内容都不能成为资源路径。
+const skins=[
+  {id:'cat',grid:4,name:tr('原味釉团','Classic'),species:'小猫',voice:'gentle',
+    paw:['#AD6D55','#FFF0DA','#F49F91','#EE8E8C'],
+    bubble:['#FFFCF4','#794D45','#E37775','#D7987E','#FFE7DA','#FCECE3','#563832'],
+    notes:['#27B9C0','#FF9A49','#E06BAD','#9D8DF0','#FFB522']},
+  {id:'midnight',grid:6,name:tr('墨夜黑猫','Midnight'),species:'黑猫',voice:'aloof',
+    paw:['#8289AE','#25253B','#B19AD3','#CDBAEF'],
+    bubble:['#F4F7FF','#33416B','#596ED7','#8292C5','#DBE5FF','#E6EDFF','#232D51'],
+    notes:['#2FC9F0','#7E91FF','#A68AE7','#3D9DED','#F7BB50']},
+  {id:'fox',grid:6,name:tr('赤焰小狐','Ember'),species:'小狐狸',voice:'playful',
+    paw:['#DE8449','#412D2A','#FFB195','#F99778'],
+    bubble:['#FFFBF1','#70422F','#CA5A27','#E6A164','#FFE3C7','#FCEBD9','#513327'],
+    notes:['#F67235','#FFAA3F','#4CB39A','#F26950','#F9BB37']}
+];
+const skin=()=>skins.find(s=>s.id===desk.settings.skin) || skins[0];
+function sprite(id,x,y,size,look=skin()) {
+  const n=look.grid,count=n*n;
+  return ['sprite',x,y,size,size,n,n,id%count,look.id+Math.floor(id/count)+'.png'].join(' ');
+}
 const intersects = (a,b) => a.x < b.x+b.w && b.x < a.x+a.w && a.y < b.y+b.h && b.y < a.y+a.h;
 function frameAt(clip, elapsed) {
   let t = clip.loop ? elapsed % clip.ms : Math.min(clip.ms-1, elapsed);
@@ -744,14 +763,15 @@ function drawPaw() {
   const px=sx+(ex-sx)*reach, py=sy+(ey-sy)*reach;
   const l=Math.floor(Math.min(sx,px)-r*2),top=Math.floor(Math.min(sy,py)-r*2);
   const draw=[], op=(...a)=>draw.push(a.map(v=>typeof v==='number'?rounded(v):v).join(' '));
-  for(const [width,color] of [[1.6,'#AD6D55'],[1.3,'#FFF0DA']]) {
+  const [outline,fur,pad,toe]=skin().paw;
+  for(const [width,color] of [[1.6,outline],[1.3,fur]]) {
     op('line',sx-l,sy-top,px-l,py-top,r*width,color);
     op('circle',px-l,py-top,r*width*.69,color);
   }
-  op('circle',px-l-dx*r*.14,py-top-dy*r*.14,r*.42,'#F49F91');
+  op('circle',px-l-dx*r*.14,py-top-dy*r*.14,r*.42,pad);
   for(const a of [-.92,0,.92]) {
     const u=dx*Math.cos(a)-dy*Math.sin(a),v=dy*Math.cos(a)+dx*Math.sin(a);
-    op('circle',px-l+r*u*.64,py-top+r*v*.64,r*.18,'#EE8E8C');
+    op('circle',px-l+r*u*.64,py-top+r*v*.64,r*.18,toe);
   }
   paint('paw',{x:l,y:top,w:Math.ceil(Math.abs(px-sx)+r*4+2),h:Math.ceil(Math.abs(py-sy)+r*4+2),
     level:'top',hit:false,draw});
@@ -1076,7 +1096,7 @@ function drawEffects(left,top) {
   }
   const interval=kind==='sleep'?150:80;
   const frame=Math.floor(now/interval), delay=interval-now%interval;
-  const key=[kind,frame,screen.id,left,top,size].join('/');
+  const key=[kind,frame,screen.id,left,top,size,skin().id].join('/');
   if (effectKey===key) return delay;
   const n=kind==='spark'?5:kind==='sleep'?2:3;
   const period=kind==='sleep'?3200:kind==='music'?2040:1370;
@@ -1084,7 +1104,7 @@ function drawEffects(left,top) {
   const ox=clamp(Math.round(left-size*.5),0,screen.w-w);
   const oy=clamp(Math.round(top-size*.4),0,screen.h-h);
   const draw=[];
-  const colors=['#27B9C0','#FF9A49','#E06BAD','#9D8DF0','#FFB522'];
+  const colors=skin().notes;
   for (let i=0;i<n;i++) {
     const phase=(frame*interval/period+i/n)%1;
     const side=(i%2===0 ? 1 : -1)*(left+size*1.4>screen.w ? -1 : 1);
@@ -1174,7 +1194,7 @@ function speechBox(text,chatting) {
 function comicInk(b,p,dots) {
   const ink=[], op=(...args)=>ink.push(args.join(' '));
   const {width:w,height:h,ax:l,ay:t,side,aim,vertical}=p;
-  const paper='#FFFCF4',edge='#794D45',rose='#E37775';
+  const [paper,edge,rose,shadow,hover,field,inkColor]=skin().bubble;
   const pos=side==='right'||side==='below';
   const base=vertical?(pos?t:t+h-3):(pos?l:l+w);
   // 画布只有描边折线。用逐渐变细的短线填出漫画尖角，并抹掉它与圆角框之间的接缝。
@@ -1188,7 +1208,7 @@ function comicInk(b,p,dots) {
       else op('line',z,lo,z,hi,1.8,color);
     }
   }
-  op('rect',l,t+3,w,h-3,17,'#D7987E');
+  op('rect',l,t+3,w,h-3,17,shadow);
   op('rect',l,t,w,h-3,17,edge);
   tail(edge,0);
   op('rect',l+1.9,t+1.9,w-3.8,h-6.8,15.2,paper);
@@ -1200,18 +1220,18 @@ function comicInk(b,p,dots) {
   dot(21,py+3,4.4);
   for(const [a,d] of [[14,0],[18,-5],[24,-5],[28,0]]) dot(a,py+d,2.1);
   if (b.chat) {
-    op('text',l+35,t+6,76,24,12.5,'l','#AD5652',tr('釉团','Youtuan'));
-    op('icon',l+w-30,t+12,12,'E711','#A57466');
+    op('text',l+35,t+6,76,24,12.5,'l',edge,tr('釉团','Youtuan'));
+    op('icon',l+w-30,t+12,12,'E711',edge);
     if (p.pages>1) {
       op('icon',l+w-107,t+12,12,'E76B',b.index?edge:'#DEBEB2');
       op('text',l+w-94,t+7,37,22,11.5,'c',edge,(b.index+1)+'/'+p.pages);
       op('icon',l+w-56,t+12,12,'E76C',b.index+1<p.pages?edge:'#DEBEB2');
     }
-    op('rect',l+11,t+h-44,w-22,33,13,b.hover||editor===b?'#FFE7DA':'#FCECE3');
+    op('rect',l+11,t+h-44,w-22,33,13,b.hover||editor===b?hover:field);
     if (b.wait) {
       for (let i=0;i<3;i++) op('circle',l+w/2-10+i*10,t+h-27-(dots===i?3:0),2.9,rose);
     } else {
-      op('text',l+22,t+h-40,w-78,25,12.5,'l','#945F54',
+      op('text',l+22,t+h-40,w-78,25,12.5,'l',edge,
         editor===b?tr('正在打开输入框','Opening…'):!chat.session?tr('打开聊天设置','Chat settings'):tr('回复釉团…','Reply to Youtuan…'));
       op('circle',l+w-29,t+h-27.5,12,rose);
       op('icon',l+w-35,t+h-33.5,12,'E724','#FFFFFF');
@@ -1219,7 +1239,7 @@ function comicInk(b,p,dots) {
   }
   const first=b.index*p.rows;
   p.lines.slice(first,first+p.rows).forEach((line,i)=>
-    op('text',l+(b.chat?16:37),t+(b.chat?30+i*21:7+i*20),w-(b.chat?30:43),23,b.chat?14:13,'l','#563832',line));
+    op('text',l+(b.chat?16:37),t+(b.chat?30+i*21:7+i*20),w-(b.chat?30:43),23,b.chat?14:13,'l',inkColor,line));
   return ink;
 }
 const dialogCommand='powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File ".\\dialog.ps1" ';
@@ -1247,7 +1267,7 @@ function drawSpeech() {
     b.index=clamp(b.index,0,p.pages-1);
   }
   const p=b.box, dots=b.wait?Math.floor(now/260)%3:0;
-  const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b].join('/');
+  const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b,skin().id].join('/');
   const pos=[screen.id,p.x,p.y].join(',');
   if (b.key!==key || b.pos!==pos) {
     const patch={x:p.x,y:p.y};
@@ -1288,7 +1308,8 @@ async function replyHere() {
     b.sessionId=Date.now();
     const origin=[screen.left,screen.top];
     const display=origin.every(Number.isSafeInteger)?' -MonitorX '+origin[0]+' -MonitorY '+origin[1]:'';
-    const cmd=dialogCommand+dims.join(' ')+' '+tr('zh','en')+' -SessionId '+b.sessionId+display;
+    const theme=skin().id==='cat'?'':' -Skin '+skin().id;
+    const cmd=dialogCommand+dims.join(' ')+' '+tr('zh','en')+' -SessionId '+b.sessionId+display+theme;
     result=JSON.parse(await desk.run(cmd,{timeout:60}));
     if (!['send','cancel'].includes(result?.action)) throw Error('Invalid input');
   } catch { failed=true; }
@@ -1361,7 +1382,7 @@ function draw() {
   const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*(lively()&&!visit?2.8:.8)) : 0;
   // 趴在底板上时裁掉底边，图标区域始终接收鼠标。
   const visibleH=dockTrip && !dockTrip.side && screen.dock && y<=screen.dock.y ? clamp(Math.floor(screen.dock.y-top),1,size) : size;
-  const pos = [screen.id,left,top].join(','), pic = [size,frame.id,near,level,carrying,visibleH].join('/');
+  const pos = [screen.id,left,top].join(','), pic = [skin().id,size,frame.id,near,level,carrying,visibleH].join('/');
   if (held && !carrying) { paint('held',null); held=false; }
   if (pic!==lastPic || pos!==lastPos) {
     const patch = {x:left,y:top};
@@ -1397,12 +1418,14 @@ function tick() {
   maybeInitiate();
   syncMenu();
   if (panelOpen) panel();
-  tickId=setTimeout(tick,clamp(grab && !grab.moved ? 80 : delay,8,1000));
+  const previewDelay=panelOpen && page===3 ? previewFrame().delay : Infinity;
+  tickId=setTimeout(tick,clamp(Math.min(grab && !grab.moved ? 80 : delay,previewDelay),8,1000));
 }
 
 function menu() {
   const commands = [
     ['speak','和釉团聊天','Chat with Youtuan'],
+    ['wardrobe','试衣间','Wardrobe'],
     ['pet','摸摸头','Pet'],
     ['jump','跳一下','Jump'],
     ['butterfly','扑蝴蝶','Chase a butterfly'],
@@ -1428,7 +1451,40 @@ function syncMenu() {
 }
 // 互动区固定三列，卡片短标签与右键菜单的完整描述分别排版。
 let page=0;
-const pages=[tr('陪我玩','Play'),tr('聊天','Chat'),tr('偏好设置','Settings')];
+const pages=[tr('陪我玩','Play'),tr('聊天','Chat'),tr('偏好设置','Settings'),tr('试衣间','Skins')];
+const previews=[
+  ['idle',tr('待机','Idle')],['wave',tr('挥爪','Wave')],['run_right',tr('跑步','Run')],
+  ['listen',tr('听歌','Music')],['sleep',tr('睡觉','Sleep')]
+];
+let previewIndex=0, previewStart=now;
+function previewFrame() {
+  const clip=clips[previews[previewIndex][0]];
+  return frameAt(clip,Math.max(0,Date.now()-previewStart)%clip.ms);
+}
+function wardrobe() {
+  const selected=skin(), id=previewFrame().id;
+  const data=[
+    {tag:'columns',cols:3,items:skins.map(look=>{
+      const active=selected===look;
+      const draw=['rect 0 0 90 111 14 '+(active?'accent':'track'),
+        'rect 2 2 86 107 12 '+look.bubble[0],sprite(id,7,6,76,look),
+        'text 1 82 88 23 13 c '+look.bubble[1]+' '+look.name];
+      if (active) draw.push('circle 78 12 9 accent','icon 72 6 12 E73E #FFFFFF');
+      return [{tag:'canvas',act:'skin_'+look.id,w:90,size:111,draw}];
+    })},
+    {tag:'gap'},
+    {tag:'select',options:previews.map(v=>v[1]),value:previews[previewIndex][1],act:'skin_preview'},
+    {tag:'row',icon:'E73E',text:selected.name,right:tr('已穿戴','Equipped')},
+    {tag:'slider',icon:'E740',text:tr('桌宠大小','Pet size'),act:'size',min:72,max:208,step:8,
+      value:clamp(+desk.settings.size||128,72,208),right:clamp(+desk.settings.size||128,72,208)+' px'}
+  ];
+  if (aiEnabled()) {
+    const match=selected.voice===styleId();
+    data.push({tag:'row',icon:'E8BD',text:tr('推荐性格 · ','Voice · ')+styleLabels[styleIds.indexOf(selected.voice)],
+      right:match?tr('使用中','In use'):tr('应用','Apply'),...(match?{}:{act:'match_voice'})});
+  }
+  return data;
+}
 const energies=[tr('悠闲','Relaxed'),tr('适中','Normal'),tr('活泼','Playful')];
 const levels=['0.55','1','1.6'];
 const switches=[
@@ -1524,8 +1580,8 @@ function openingPrompt() {
   const time=hour<6?'深夜':hour<11?'早晨':hour<14?'中午':hour<18?'下午':'晚上';
   const detail=chat.moment && Date.now()-chat.moment.at<5*60000 ? chat.moment.text : '';
   const scene=listening()?'戴着耳机听歌':perch?'趴在窗沿':'在桌面休息';
-  return '现在是'+time+'，小猫'+scene+'。'+detail+'。请以釉团的口吻主动搭句话，可以延续刚才的话题，'+
-    '也可以从猫咪自己的小事聊起，不要重复提醒。最多一句，尽量在18字内。'+
+  return '现在是'+time+'，'+skin().species+scene+'。'+detail+'。请以釉团的口吻主动搭句话，可以延续刚才的话题，'+
+    '也可以从自己的小事聊起，不要重复提醒。最多一句，尽量在18字内。'+
     (desk.lang==='zh'?'用中文。':'Reply in English.')+'如果不适合开口，只回复 [skip]。';
 }
 function endpoint() {
@@ -1703,7 +1759,7 @@ function chatPanel() {
       {tag:'gap'}
     );
     if (enabled('talk') && !chat.pending && !chat.autoBusy)
-      data.push({tag:'row',act:'speak',icon:'E8F2',text:tr('在釉团身边聊天','Chat by Youtuan'),right:tr('单击小猫','Click pet')});
+      data.push({tag:'row',act:'speak',icon:'E8F2',text:tr('在釉团身边聊天','Chat by Youtuan'),right:tr('单击釉团','Click pet')});
     if (!chat.pending && !chat.autoBusy) data.push(
       {tag:'input',act:'chat_send',icon:'E8F2',text:tr('和釉团说句话，回车发送','Message Youtuan, then press Enter')},
       {tag:'button',act:'chat_send',icon:'E724',text:tr('发送','Send')}
@@ -1735,12 +1791,12 @@ function chatProblem() {
 }
 function personality() {
   const styles={
-    gentle:'温柔细心，会倾听，偶尔轻声说喵。',
-    playful:'活泼好奇，喜欢小小的玩笑和俏皮的猫咪语气。',
+    gentle:skin().id==='fox'?'温柔细心，会倾听，偶尔轻声哼唧。':'温柔细心，会倾听，偶尔轻声说喵。',
+    playful:'活泼好奇，喜欢小小的玩笑和俏皮的'+skin().species+'语气。',
     aloof:'有点傲娇，嘴硬心软，关心对方，不挖苦人。',
     custom:persona()
   };
-  return '你是桌宠小猫釉团（Youtuan）。用对方的语言简短自然地回答，一到两句话。'+
+  return '你是桌宠'+skin().species+'釉团（Youtuan）。用对方的语言简短自然地回答，一到两句话。'+
     '不声称能读取用户屏幕或控制电脑。说话风格为「'+styles[styleId()]+'」。'+
     '开头可用一个动作标记 [wave]、[heart]、[jump]、[tail] 或 [peek]，接着写纯文本。';
 }
@@ -1800,7 +1856,7 @@ const moves={
 const expressions=['wave','heart','jump','tail','peek'];
 function requestedMove(text) {
   // 明确短指令优先，即使兼容模型只给了普通台词也能执行。否定句和叙述不套用。
-  const s=text.trim().toLowerCase().replace(/^[釉团小猫咪，, ]{1,6}/,'')
+  const s=text.trim().toLowerCase().replace(/^(?:釉团|墨夜黑猫|赤焰小狐|小狐狸|黑猫|小猫咪?|猫咪|[，, ])+/,'')
     .replace(/^(?:请你|请|你|快点|快|赶紧|陪我|我们|一起|来|去)+/,'').replace(/[吧呀啦哦嘛啊呢！!。~～ ]+$/,'');
   const keys=[
     ['sleep',/^(?:睡觉|睡一觉|睡会儿?|睡一会儿?|打个盹|休息一下|go to sleep|sleep)$/],
@@ -1930,7 +1986,7 @@ async function sendChat(user,background=false,pickNow=false) {
   const silent=automatic && (pickNow || !proactive() || !enabled('talk') || !speechBox('喵'.repeat(18),true));
   const list=automatic || (user && enabled('aiact')) ? choices(automatic) : [];
   const policy=list.length?movePrompt(list,automatic,silent):'';
-  const messages=[{role:'system',content:(silent?'你是桌宠小猫釉团。':personality())+policy}];
+  const messages=[{role:'system',content:(silent?'你是桌宠'+skin().species+'釉团。':personality())+policy}];
   for (const item of silent?[]:chat.history) {
     messages.push({role:'user',content:item.user||'请主动搭话。'});
     messages.push({role:'assistant',content:item.reply});
@@ -2008,7 +2064,7 @@ async function sendChat(user,background=false,pickNow=false) {
 }
 
 function panel(force=false) {
-  const key=[page,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island,
+  const key=[page,skin().id,page===3?previewFrame().id:null,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island,
     displays.length,displays.indexOf(screen),!!journey,!!dockTrip].join(',');
   if (!force && key===panelKey) return;
   panelKey=key;
@@ -2036,7 +2092,7 @@ function panel(force=false) {
       {tag:'select',options:pages,value:pages[page],act:'page'}
     ] : [{tag:'row',icon:'E713',text:pages[2],open:':settings:youtuan'}]),
     {tag:'gap'},
-    ...(page===2 ? options() : page===1 ? chatPanel() : controls())
+    ...(page===3 ? wardrobe() : page===2 ? options() : page===1 ? chatPanel() : controls())
   ]);
 }
 
@@ -2161,9 +2217,26 @@ desk.on('layer', e=>{
   tick();
 });
 desk.on('act',({act,text})=>{
+  if (act==='wardrobe') {
+    page=3;previewStart=Date.now();panel(true);
+    if (!panelOpen) desk.open(':plugin:youtuan');
+    return;
+  }
+  if (act==='skin_preview') {
+    const index=previews.findIndex(v=>v[1]===text);
+    if (index<0) return;
+    previewIndex=index;previewStart=Date.now();
+    panel(true);
+    if (panelOpen && screen && !screen.full) tick();
+    return;
+  }
+  if (act==='match_voice' && aiEnabled()) return desk.set('style',skin().voice);
+  const chosen=skins.find(s=>act==='skin_'+s.id);
+  if (chosen) return desk.set('skin',chosen.id);
   if (act==='speak') return replyHere();
   if (act==='page') {
     page=Math.max(0,pages.indexOf(text));
+    if (page===3) previewStart=Date.now();
     return panel(true);
   }
   if (act.startsWith('chat_')) return chatAction(act,text);

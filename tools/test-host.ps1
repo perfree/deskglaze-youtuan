@@ -149,6 +149,13 @@ try {
     # The landing pose anchors 140 of 320 units from its left edge.
     $null=Read-PetUpdate {param($v) $v.screen -eq 'first' -and $v.level -eq 'desktop' -and $v.x -eq (555 - 128*140/320)}
     Write-Output 'Mixed-DPI run and return drag passed.'
+    Send-PetEvent 'act' @{act='nap'}
+    $null=Read-PetUpdate {param($v) $v.draw -and $v.draw[0] -like 'sprite * 5 cat1.png'}
+    foreach($skin in 'midnight','fox') {
+        Send-PetEvent 'set' @{skin=$skin}
+        $null=Read-PetUpdate {param($v) $v.draw -and $v.draw[0] -like "sprite * 6 6 2[123] ${skin}0.png"}
+        Write-Output "Verified live switch to $skin during sleep."
+    }
     Send-HostPacket @{t='unload';id='youtuan'}
 } finally {
     foreach ($win in $windows) {$win.Dispose()}

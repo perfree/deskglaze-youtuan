@@ -68,6 +68,81 @@ test('28 sequences, all frame addresses exist and art stays inside store limits'
     assert.equal(png[25],6);
   }
 });
+test('all 28 actions render on all three skins using the same frame timing and offsets',()=>{
+  const h=harness(screen(),{size:128,talk:0,roam:0,nap:0,top:0,seek:0});
+  const clips=JSON.parse(read('clips.json'));
+  const positions=new Map();
+  for(const [skin,grid] of [['cat',4],['midnight',6],['fox',6]]) {
+    h.set({skin});
+    const seen=new Set();
+    for(const [key,c] of Object.entries(clips)) {
+      let ms=0;
+      for (const [id,delay] of c.frames) {
+        const cmd=h.read(`state='emote'; action='${key}'; movement=null; began=now-${ms};draw();`);
+        assert(cmd>0 || Number.isFinite(cmd));
+        const layer=h.layers.kitten;
+        assert.equal(layer.draw[0],['sprite',0,0,128,128,grid,grid,id%(grid*grid),skin+Math.floor(id/(grid*grid))+'.png'].join(' '),skin+'/'+key+'/'+ms);
+        const k=key+'/'+ms;
+        if(skin==='cat')positions.set(k,[layer.x,layer.y]);
+        else assert.deepEqual([layer.x,layer.y],positions.get(k));
+        seen.add(id);ms+=delay;
+      }
+    }
+    assert.equal(seen.size,104);
+  }
+});
+test('wardrobe compares animations without moving the pet or changing its personality',()=>{
+  const settings={...aiSettings(),skin:'cat',style:'custom',persona:'轻声说话'};
+  const h=harness(screen(),settings);
+  h.act('wardrobe');
+  assert.deepEqual(h.opened,[':plugin:youtuan']);
+  h.handlers.show();
+  const looks=()=>h.panel().find(v=>v.tag==='columns').items.map(([c])=>c);
+  assert.equal(looks().map(v=>v.act).join(','),'skin_cat,skin_midnight,skin_fox');
+  h.act('nap');h.elapse(3000);
+  const asleep=h.read('began');
+  for(const name of ['挥爪','跑步','听歌','睡觉','待机']){
+    h.act('skin_preview',name);
+    assert(looks().every(c=>c.draw.some(op=>op.startsWith('sprite '))));
+    assert.equal(h.read('state'),'sleep');
+    h.elapse(450);
+  }
+  h.act('skin_midnight');
+  assert.equal(settings.skin,'midnight');
+  assert.equal(h.read('began'),asleep);
+  assert.equal(h.read('state'),'sleep');
+  assert.match(h.layers.kitten.draw[0],/midnight0\.png$/);
+  assert.equal(settings.style,'custom');assert.equal(settings.persona,'轻声说话');
+  assert.match(h.read('personality()'),/黑猫/);
+  h.act('match_voice');assert.equal(settings.style,'aloof');
+  h.act('skin_fox');assert.match(h.read('personality()'),/小狐狸/);
+  assert.equal(settings.style,'aloof');
+  h.act('skin_bad');assert.equal(settings.skin,'fox');
+  assert.match(harness(screen(),settings).layers.kitten.draw[0],/fox0\.png$/);
+  h.set({skin:'../strange'});assert.match(h.layers.kitten.draw[0],/cat1\.png$/);
+});
+test('switches refresh sleeping, held and message sprites, even inside a frame',()=>{
+  const h=harness(screen(),{skin:'cat',talk:1});
+  h.read("showComic('你好');tick()");
+  h.set({skin:'midnight'});
+  assert(h.layers.message.draw.some(v=>v.includes('#F4F7FF')));
+  h.event('down');h.event('move',700,200);
+  h.set({skin:'fox'});
+  assert.match(h.layers.held.draw[0],/fox1\.png$/);
+  assert.match(h.layers.kitten.draw[0],/6 6 9 fox1\.png$/);
+  h.event('up');h.elapse(2500);assert(!h.layers.held);
+  h.handlers.media({playing:true});h.elapse(2000);
+  assert.match(h.layers.kitten.draw[0],/fox2\.png$/);
+  h.set({skin:'midnight'});assert.match(h.layers.kitten.draw[0],/midnight2\.png$/);
+});
+test('switching skin at the Dock updates paw colors without a second poke',()=>{
+  const s=dual(),h=harness(s,{...opts17,skin:'midnight'});
+  h.act('dockplay');until(h,"dockTrip?.phase==='tap'");h.elapse(340);
+  assert(h.layers.paw.draw.some(v=>v.includes('#25253B')));
+  h.set({skin:'fox'});
+  assert(h.layers.paw.draw.some(v=>v.includes('#412D2A')));
+  h.elapse(560);assert.equal(h.pokes.length,1);
+});
 test('tap, drag threshold, mouse capture, gravity and moving supports',()=>{
   const h=harness();
   h.event('down',40,50);h.event('move',42,53);h.event('up',42,53);
