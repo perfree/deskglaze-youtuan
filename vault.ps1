@@ -2,7 +2,7 @@
 # The API key is never supplied on the command line. DeskGlaze captures stdout
 # in a private pipe. Do not log the result, the form value, or exception details.
 param(
-    [Parameter(Mandatory)][ValidateSet('Prompt','Unlock')][string] $Mode,
+    [Parameter(Mandatory)][ValidateSet('Prompt','Verify','Unlock')][string] $Mode,
     [Parameter(Mandatory)][string] $Site,
     [string] $Blob = '',
     [ValidateSet('zh','en')][string] $Language = 'zh'
@@ -70,6 +70,12 @@ function Read-YoutuanKey {
     }
 }
 
+# stdout and stderr share a pipe in the host. Mark only the final protocol line.
+function Write-YoutuanResult([string]$Result) {
+    [Console]::Out.WriteLine()
+    [Console]::Out.WriteLine('YT1:' + $Result)
+}
+$failure = 'SYSTEM'
 $plain = $null
 try {
     Add-Type -AssemblyName System.Security
@@ -82,21 +88,23 @@ try {
     $binding = [Text.Encoding]::UTF8.GetBytes('DeskGlaze/Youtuan/1|' + $Site)
     if ($Mode -eq 'Prompt') {
         $key = Read-YoutuanKey
-        if (!$key) { [Console]::Out.WriteLine('CANCEL'); return }
+        if (!$key) { Write-YoutuanResult 'CANCEL'; return }
         if ($key -cnotmatch '^[\x21-\x7E]{1,2048}$') { throw 'Invalid input' }
         $plain = [Text.Encoding]::ASCII.GetBytes($key)
         $key = $null
         $data = [Security.Cryptography.ProtectedData]::Protect($plain, $binding, $scope)
-        [Console]::Out.WriteLine('DPAPI:' + [Convert]::ToBase64String($data))
+        Write-YoutuanResult ('DPAPI:' + [Convert]::ToBase64String($data))
     } else {
+        $failure = 'UNLOCK'
         $data = [Convert]::FromBase64String($Blob)
         $plain = [Security.Cryptography.ProtectedData]::Unprotect($data, $binding, $scope)
         if ($plain.Length -lt 1 -or $plain.Length -gt 2048) { throw 'Invalid size' }
         foreach ($byte in $plain) { if ($byte -lt 33 -or $byte -gt 126) { throw 'Invalid credential' } }
-        [Console]::Out.WriteLine('KEY:' + [Text.Encoding]::ASCII.GetString($plain))
+        if ($Mode -eq 'Verify') { Write-YoutuanResult 'OK' }
+        else { Write-YoutuanResult ('KEY:' + [Text.Encoding]::ASCII.GetString($plain)) }
     }
 } catch {
-    [Console]::Out.WriteLine('FAILED')
+    Write-YoutuanResult $failure
 } finally {
     if ($plain) { [Array]::Clear($plain, 0, $plain.Length) }
 }

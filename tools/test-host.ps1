@@ -119,6 +119,17 @@ try {
     $layout.windows=@($term,@{id='browser';x=0;y=34;w=1800;h=1116})
     Send-PetEvent 'space' $layout
     $null=Read-PetUpdate {param($v) $v.y -gt 930}
+    Send-PetEvent 'set' @{pin='1'}
+    $null=Read-PetUpdate {param($v) $v.level -eq 'top' -and $v.y -gt 930}
+    Send-PetEvent 'act' @{act='pet'}
+    $null=Read-PetUpdate {param($v) $v.level -eq 'top' -and $v.hit -eq $true} 'message'
+    Send-PetEvent 'space' @{w=1800;h=1150;full=$true}
+    $null=Read-PetUpdate {param($v) $v.w -eq 0}
+    Send-PetEvent 'space' $layout
+    $null=Read-PetUpdate {param($v) $v.level -eq 'top' -and $v.w -eq 128}
+    Send-PetEvent 'set' @{pin='0'}
+    $null=Read-PetUpdate {param($v) $v.level -eq 'desktop'}
+    Write-Output 'Pinned pet and speech over a maximized window, full-screen suppression and unpin passed.'
     Send-PetEvent 'act' @{act='home'}
     $layout.windows=@()
     Send-PetEvent 'space' $layout
@@ -156,6 +167,19 @@ try {
         $null=Read-PetUpdate {param($v) $v.draw -and $v.draw[0] -like "sprite * 6 6 2[123] ${skin}0.png"}
         Write-Output "Verified live switch to $skin during sleep."
     }
+    Send-PetEvent 'act' @{act='surprise'}
+    $gift=Read-PetUpdate {param($v) $v.hit -and $v.draw.Count -gt 6} 'token'
+    foreach ($type in 'down','up') {
+        Send-PetEvent 'layer' @{name='token';type=$type;button=0;x=($gift.x+20);y=($gift.y+20)}
+    }
+    $null=Read-PetUpdate {param($v) $null -eq $v} 'token'
+    Send-PetEvent 'act' @{act='wand'}
+    Send-PetEvent 'layer' @{name='kitten';type='near';x=310;y=420}
+    $null=Read-PetUpdate {param($v) $v.hit -eq $false -and $v.draw.Count -gt 6} 'feather'
+    Send-PetEvent 'act' @{act='wand'}
+    Send-PetEvent 'media' @{playing=$true}
+    $null=Read-PetUpdate {param($v) $v.draw.Count -gt 9 -and $v.draw[0] -like 'sprite * fox2.png'}
+    Write-Output 'Gift collection, feather and live instruments passed.'
     Send-HostPacket @{t='unload';id='youtuan'}
 } finally {
     foreach ($win in $windows) {$win.Dispose()}

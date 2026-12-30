@@ -14,7 +14,10 @@ fs.mkdirSync(data);
 for(const f of ['main.js','clips.json']) fs.copyFileSync(path.join(root,f),path.join(dir,f));
 const ps=fs.readFileSync(path.join(root,'vault.ps1'),'utf8');
 assert(ps.includes('$key = Read-YoutuanKey'));
-fs.writeFileSync(path.join(dir,'vault.ps1'),ps.replace('$key = Read-YoutuanKey',"$key = 'fixture-only'"));
+// Simulate a long credential and PowerShell diagnostics on the shared output pipe.
+const fixture='fixture-only.'+'a+/='.repeat(120);
+fs.writeFileSync(path.join(dir,'vault.ps1'),ps.replace('$key = Read-YoutuanKey',"$key = '"+fixture+"'")
+  .replace('[Console]::Out.WriteLine()',"[Console]::Error.WriteLine('fixture warning')"));
 fs.writeFileSync(path.join(dir,'dialog.ps1'),"Write-Output '{\"action\":\"send\",\"text\":\"yes please\"}'");
 let start,requests=0,restarted=false;
 const server=http.createServer(async(req,res)=>{
@@ -25,7 +28,7 @@ const server=http.createServer(async(req,res)=>{
   assert(restarted && seconds>=59 && seconds<95,'Unexpected request time');
   assert(++requests<=2);
   assert.equal(req.url,'/v1/chat/completions');
-  assert(req.headers.authorization==='Bearer fixture-only','Wrong credential');
+  assert(req.headers.authorization==='Bearer '+fixture,'Wrong credential');
   assert.equal(payload.model,'local-fixture');
   assert.match(payload.messages[0].content,/傲娇/);
   if(requests===1) assert.match(payload.messages.at(-1).content,/戴着耳机听歌/);

@@ -7,7 +7,11 @@ const tr = (zh, en) => desk.lang === 'zh' ? zh : en;
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const random = (a, b) => a + Math.random() * (b-a);
 const pick = xs => xs[Math.floor(random(0, xs.length))];
-const enabled = key => String(desk.settings[key] ?? 1) !== '0';
+// 普通插件最多 32 个宿主字段。「奇遇」的独立开关随插件数据保存。
+const funPrefs={...desk.storage.get('funPrefs',{})};
+const enabled = key => String(desk.settings[key] ?? funPrefs[key] ?? (key==='pin'?0:1)) !== '0';
+const petLevel = () => enabled('pin') ? 'top' : 'desktop';
+const catLevel = () => visit ? 'top' : petLevel();
 const energy = () => clamp(+desk.settings.energy || 1, 0.5, 1.8);
 const lively = () => energy()>=1.35;
 const rounded = x => Math.round(x * 10) / 10;
@@ -58,10 +62,11 @@ function changeScreen(target,dragging=false) {
   interaction++;
   if (!dragging) {
     erase();
+    stopWand();
     grab=game=visit=perch=null;
   } else {
     // 保留正在捕获鼠标的 HWND，图层随下一帧一起迁移。
-    hidePaw();hideYarn();hideButterfly();clearEffects();hush();
+    hidePaw();hideYarn();hideButterfly();clearEffects();clearToken();hideFeather();hush();
   }
   screen=target;
   size=desktopSize();
@@ -84,7 +89,7 @@ let visit=null, nextVisit=now+random(22000,40000)/energy(), playing=false;
 let gaze=null, nextStroke=0, nextWheel=0;
 let held=false;
 let chase=null, nextHunt=now+6800, nextPounce=0, nextDance=0, lastTrick='';
-let previousEnergy=energy();
+let previousEnergy=energy(), sequence=null;
 
 function animate(mode, key, duration = clips[key].ms) {
   dockTrip=journey=null;
@@ -112,6 +117,7 @@ function hush() {
   bubble = null;
 }
 function erase() {
+  clearToken();hideFeather();still=null;
   dockTrip=dockHint=journey=null;
   hideYarn();
   hidePaw();
@@ -129,6 +135,8 @@ const windows = () => screen.windows || [];
 const getWin = id => windows().find(w => w.id === id);
 // 宿主按句柄返回矩形，不携带 Z 序。只有猫身和脚下的窄条都空着才算可用。
 function occupied(box,except=null) {
+  // 置顶时普通窗口不遮挡玩具与气泡。依附窗沿和捉迷藏仍要求目标窗口可见。
+  if (!except && enabled('pin')) return false;
   return windows().some(w=>w!==except && intersects(box,w));
 }
 function openLane(w,l,r,px) {
@@ -293,7 +301,7 @@ function goTop(manual=false,nearX=null,kind='') {
     if (stopAt?.part.id===lastPoked) lastPoked=null;
     p=stopAt?.p || pick(byIsland.length ? byIsland : roomy.length ? roomy : paths);
   }
-  visit={path:p,part:stopAt?.part,right:stopAt?.right,until:now+(manual?23500:random(10000,17000)),back:x/screen.w,manual};
+  visit={path:p,napAt:now+3200,part:stopAt?.part,right:stopAt?.right,until:now+(manual?23500:random(10000,17000)),back:x/screen.w,manual};
   size=p.width;
   const toRight=stopAt?.right ?? (screen.island ? p.r<=screen.island.x : Math.random()<.5);
   const stop=toRight?p.r:p.l;
@@ -307,6 +315,9 @@ function goTop(manual=false,nearX=null,kind='') {
 }
 function checkTop() {
   if (!visit) return;
+  if (state==='islandNap' && screen.island?.open) {
+    leaveTop();animate('emote','jump');say('哎呀，岛醒啦！','The island woke up!');return;
+  }
   const next=topPaths().find(p=>x>=p.l && x<=p.r);
   if (!next || (!visit.manual && !enabled('top'))) return leaveTop();
   size=next.width;
@@ -422,14 +433,14 @@ function nextWindow() {
 
 // 桌面行为。位移基于经过时间，帧序列和位置使用同一时钟。
 
-// media 只使用宿主的播放布尔值。听歌按美术帧时长循环，无需音频采样。
+// 听歌按美术帧时长循环，无需音频采样。
 function listening() { return playing && enabled('listen') && !quiet && !screen.saver; }
 function startMusic() {
   nextDance=now+random(4200,8800);
   animate('listen','listen',Infinity);
 }
 function autoMusic() {
-  if (!screen || screen.full || grab || game) return;
+  if (!screen || screen.full || grab || game || wand || outing || sequence) return;
   if (!listening()) {
     if (state==='listen') relax();
     return;
@@ -448,7 +459,14 @@ function autoMusic() {
 }
 function pointerEvent(e) {
   if (!enabled('pointer') || grab || game || quiet || sleepy() || bubble?.chat || screen.saver || screen.idle) return;
-  if (e.type==='far') { gaze=null; return; }
+  if (wand) { waveWand(e);return; }
+  if (e.type==='far') { gaze=still=null; return; }
+  if (e.type==='near') still=null;
+  if (e.type==='near' && dockTrip?.sneak && enabled('mischief') && ['tap','peek'].includes(dockTrip.phase) &&
+      Math.hypot(e.x-(dockTrip.side?midX(dockTrip.zone):x),e.y-(dockTrip.side?midY(dockTrip.zone):y-size*.5))<size*1.1) {
+    hidePaw();sit(null,x);animate('caught','blink',2400);
+    say('我可什么都没碰哦','Who, me?');rememberMoment('偷偷玩图标被主人发现了');return;
+  }
   // near 是矩形距离事件，即便鼠标在另一个窗口内也会发过来。
   if (e.type==='near' && !visit && occupied({x:e.x,y:e.y,w:1,h:1})) { gaze=null; return; }
   if (e.type==='wheel') {
@@ -465,8 +483,13 @@ function pointerEvent(e) {
     dockHint={key:dockKey(d),x:e.x,id:icon?.id,at:now};
     return;
   }
-  if (!['rest','listen','preview'].includes(state) && !(lively() && state==='emote' && !chase && action!=='jump')) return;
+  if (!['rest','listen','preview','sulk'].includes(state) && !(lively() && state==='emote' && !chase && action!=='jump')) return;
   const dx=(e.x-x)/size, dy=(y-e.y)/size;
+  if (state==='sulk') {
+    if (Math.abs(dx)<.34 && dy>.35 && dy<.9) soothe();
+    return;
+  }
+  if (enabled('eggs') && !visit && !perch && !outing) still={x:e.x,y:e.y,at:now};
   const had=gaze && now-gaze.at<750;
   const onHead=dx>-.36 && dx<.32 && dy>.36 && dy<.90;
   let strokes=had && onHead ? gaze.strokes : 0;
@@ -537,23 +560,24 @@ function seam(a,b) {
   const foot=Math.min(bottom(a),bottom(b));
   return foot>Math.max(top(a),top(b))?{dir,out:(foot-a.top)/a.scale,into:(foot-b.top)/b.scale}:null;
 }
-function travel(manual) {
+function travel(manual,destination=null) {
   const pool=displays.filter(v=>v!==screen && !v.full && (manual || !v.idle && !v.saver));
   if (!pool.length) return false;
-  const next=manual ? displays.slice(displays.indexOf(screen)+1).concat(displays).find(v=>pool.includes(v))
-    : pick(pool.filter(v=>seam(screen,v))) || pick(pool);
+  const next=destination || (manual ? displays.slice(displays.indexOf(screen)+1).concat(displays).find(v=>pool.includes(v))
+    : pick(pool.filter(v=>seam(screen,v))) || pick(pool));
+  if (!pool.includes(next)) return false;
   const link=seam(screen,next);
   if (screen.full || !link) {
     // 上下排布或不相邻的屏幕没有左右通道，在目标屏跳落。
     wanted=next.home?'':next.id;
     changeScreen(next);
-    if (manual) rememberScreen();
+    if (manual && !outing) rememberScreen();
     animate('fall','land',530);
     movement={feet:Math.max(area().t+size,y-size*1.6)};
   } else {
     if (visit || game || perch || sleepy() || dockTrip || state==='hop' || state==='cross') home();
     hush();
-    nextLeg({...link,target:next.id,manual});
+    nextLeg({...link,target:next.id,manual,temporary:!!outing});
   }
   nextCross=now+random(64000,100000)/energy();
   return true;
@@ -566,6 +590,9 @@ function nextLeg(j) {
     x=edge;
     if (!crossDock(rails,i,j.dir)) return relax();
   } else {
+    if (enabled('eggs') && !j.looked && !quiet) {
+      j.looked=true;animate('scout',j.dir>0?'peek_left':'peek_right',640);journey=j;return;
+    }
     animate('cross',j.dir>0?'run_right':'run_left',clamp(210+Math.abs(j.out-y)*.78,210,800));
     movement={from:x,to:j.dir>0?screen.w:0,base:y,goal:j.out};
   }
@@ -584,7 +611,7 @@ function stepAcross(j) {
   const target=screenOf(j.target);
   wanted=target.home?'':target.id;
   changeScreen(target);
-  if (j.manual) rememberScreen();
+  if (j.manual && !j.temporary) rememberScreen();
   const start=j.dir>0?0:screen.w;
   sit(null,start);
   const to=x, goal=y;
@@ -696,6 +723,7 @@ function startDock(manual=false) {
   if (!trip) return false;
   nextDock=now+random(63000,115000)/energy();
   if (perch) sit(null,x);
+  trip.sneak=!!(!manual && trip.ids && enabled('mischief') && canPoke());
   dockStep(trip);
   return true;
 }
@@ -745,7 +773,8 @@ function drawPaw() {
   const ms=now-began, contact=500;
   if (ms<180 || ms>940) { hidePaw();return ms<180?180-ms:Infinity; }
   const dx=t.pos===1?-1:t.pos===2?1:0, dy=t.side?0:1;
-  const reach=ms<contact?1-(1-(ms-180)/320)**2:1-clamp((ms-contact-90)/350,0,1)**2;
+  const hug=t.sneak && enabled('eggs');
+  const reach=hug && ms>=350 && ms<=720?1:ms<contact?1-(1-(ms-180)/320)**2:1-clamp((ms-contact-90)/350,0,1)**2;
   const r=clamp(size*.096,7,12);
   const slide=(t.phase==='peek'?-1:1)*clamp((t.side?icon.h:icon.w)*.28,5,16);
   // 只在接触瞬间拨一次。宿主负责弹簧动画和图标点击区域。
@@ -772,6 +801,12 @@ function drawPaw() {
   for(const a of [-.92,0,.92]) {
     const u=dx*Math.cos(a)-dy*Math.sin(a),v=dy*Math.cos(a)+dx*Math.sin(a);
     op('circle',px-l+r*u*.64,py-top+r*v*.64,r*.18,toe);
+  }
+  if (hug && reach>.8) {
+    const shift=r*1.24;
+    op('circle',px-l+dy*shift,py-top+dx*shift,r*.72,outline);
+    op('circle',px-l+dy*shift,py-top+dx*shift,r*.59,fur);
+    op('circle',px-l+dy*shift,py-top+dx*shift,r*.34,pad);
   }
   paint('paw',{x:l,y:top,w:Math.ceil(Math.abs(px-sx)+r*4+2),h:Math.ceil(Math.abs(py-sy)+r*4+2),
     level:'top',hit:false,draw});
@@ -800,7 +835,7 @@ function drawYarn() {
   const draw=['circle 10 10 9 #AC5063','circle 10 10 7.6 #FF8894',
     'line '+(10-dx)+' '+(10-dy)+' '+(10+dx)+' '+(10+dy)+' 2 #FFD7BD',
     'circle 7 6 2 #FFF5E7'];
-  paint('yarn',{...box,hit:false,level:'desktop',draw});
+  paint('yarn',{...box,hit:false,level:petLevel(),draw});
   yarnVisible=true;
   return 40;
 }
@@ -880,7 +915,7 @@ function hideButterfly() {
 }
 function drawButterfly() {
   if (!chase || chase.pointer) { hideButterfly(); return Infinity; }
-  const t=now-chase.start, frame=Math.floor(t/40);
+  const t=now-chase.start, frame=petLevel()+Math.floor(t/40);
   if (frame===butterflyFrame) return 40-t%40;
   const reach=chase.phase==='pounce'?clamp((now-began-270)/720,0,1):0;
   // 先在鼻尖前盘旋，追上时折返，跃起后向上飞走。
@@ -905,13 +940,14 @@ function drawButterfly() {
   draw.push('line 26 '+rounded(26-unit*.28)+' 26 '+rounded(26+unit*.32)+' '+rounded(unit*.16)+' #72465B');
   dot(0,-.29,.136,'#72465B');
   dot(-chase.dir*.98,.48,.05+.06*wing,'#FFAA38');
-  paint('butterfly',{...box,hit:false,level:'desktop',draw});
+  paint('butterfly',{...box,hit:false,level:petLevel(),draw});
   butterflyFrame=frame; butterflyVisible=true;
   return 40-t%40;
 }
 
 function nap(kind) {
   leaveTop();
+  dream=null;dreamAt=now+5100;
   napKind = kind;
   napUntil = kind === 'manual' ? Infinity : now + random(18000,45000);
   animate('doze','doze');
@@ -924,6 +960,7 @@ function wake() {
 }
 function sleepy() { return state === 'doze' || state === 'sleep'; }
 function pet() {
+  if (state==='sulk') return soothe();
   if (sleepy()) return wake();
   if (state === 'show' || state === 'peek') return retreat(true);
   if (game) return;
@@ -982,11 +1019,12 @@ function advance() {
     if (!dest || dest.full || (!journey.arrived && (!link || link.dir!==journey.dir ||
         link.out!==journey.out || link.into!==journey.into)) ||
         (!journey.manual && (quiet || !enabled('roam') || !enabled('cross') || screen.idle || screen.saver))) {
-      sit(null,x);relax(1200);
+      sequence=outing=null;sit(null,x);relax(1200);
     }
   }
   if (state==='cross' && journey) return stepAcross(journey);
-  if (displays.length>1 && now>=nextCross && enabled('cross') && enabled('roam') &&
+  if (wand && !chase) { if (now>=end) relax(900); return; }
+  if (!sequence && !outing && displays.length>1 && now>=nextCross && enabled('cross') && enabled('roam') &&
       !quiet && !screen.idle && !screen.saver && !grab && !bubble && !panelOpen && !game &&
       !perch && !visit && !chat.autoBusy && !chat.pending && ['rest','listen'].includes(state)) {
     nextCross=now+15000;
@@ -1006,13 +1044,13 @@ function advance() {
     return;
   }
   if (visit && !grab && (now>=visit.until || screen.saver || screen.idle)) leaveTop();
-  if (!dockTrip && now>=nextDock && !grab && !game && !visit && !bubble && !panelOpen &&
+  if (!sequence && !outing && !dockTrip && now>=nextDock && !grab && !game && !visit && !bubble && !panelOpen &&
       !quiet && enabled('dockplay') && enabled('roam') && screen.dock &&
       ['rest','listen'].includes(state)) {
     nextDock=now+18000;
     if (startDock()) return;
   }
-  if (!visit && !quiet && !game && !perch && !grab && !screen.idle && !screen.saver &&
+  if (!sequence && !outing && !visit && !quiet && !game && !perch && !grab && !screen.idle && !screen.saver &&
       enabled('top') && now>=nextVisit && ['rest','listen'].includes(state)) goTop();
   autoMusic();
   if (state==='run') {
@@ -1022,7 +1060,14 @@ function advance() {
     const w = perch && getWin(perch.id);
     if (w) perch.ratio=(x-w.x)/w.w;
   }
-  if (now < end || (grab && !grab.moved)) return;
+  if (grab && !grab.moved) return;
+  if (state==='run' && now>=end && movement.peek) return animate('edge','peek_'+movement.peek,3200);
+  if (state==='run' && now>=end && movement.cuddle) return animate('cuddle','sleep',4600);
+  if (outing && !journey && !['fall','landed'].includes(state)) return stepOuting();
+  if (sequence && !journey && !chase && !dockTrip && (state==='rest' || now>=end && state!=='fall')) {
+    if (nextAction()) return;
+  }
+  if (now < end) return;
   if (visit?.part && state==='run') return animate('emote',visit.part.kind==='clock'?'wave':'tail');
   if (journey) return nextLeg(journey);
   if (dockTrip) return dockStep(dockTrip);
@@ -1035,11 +1080,15 @@ function advance() {
     case 'pickup': return animate('drag','drag',Infinity);
     case 'fall': return animate('landed','land',clips.land.ms-205);
     case 'landed':
+      if (enabled('moods') && lifts>=3 && !quiet && !screen.saver && !screen.idle) {
+        lifts=0;animate('sulk','idle',24000);say('哼，摸摸头才好','Hmph! Pet me?');rememberMoment('被连续拎起，有一点闹别扭');return;
+      }
       if (lively() && !quiet && !screen.saver && !screen.idle) {
         heartsUntil=now+860;
         return animate('emote',listening()?'groove':pick(['wave','tail']));
       }
       return relax();
+    case 'stretch': return animate('emote','jump');
     case 'doze': return animate('sleep','sleep',Infinity);
     case 'rest': return decide();
     default: return relax();
@@ -1096,7 +1145,7 @@ function drawEffects(left,top) {
   }
   const interval=kind==='sleep'?150:80;
   const frame=Math.floor(now/interval), delay=interval-now%interval;
-  const key=[kind,frame,screen.id,left,top,size,skin().id].join('/');
+  const key=[kind,frame,screen.id,left,top,size,skin().id,petLevel()].join('/');
   if (effectKey===key) return delay;
   const n=kind==='spark'?5:kind==='sleep'?2:3;
   const period=kind==='sleep'?3200:kind==='music'?2040:1370;
@@ -1135,7 +1184,7 @@ function drawEffects(left,top) {
     }
   }
   if (draw.length) {
-    paint('effects',{x:ox,y:oy,w,h,level:'desktop',hit:false,draw});
+    paint('effects',{x:ox,y:oy,w,h,level:petLevel(),hit:false,draw});
     effectKey=key;
   } else clearEffects();
   return delay;
@@ -1253,7 +1302,7 @@ function drawSpeech() {
   if (!bubble) return Infinity;
   const b=bubble;
   if (!enabled('talk') || now>=b.until || visit) { hush(); return Infinity; }
-  const layout=[x,y,size,layoutRevision].join('/');
+  const layout=[x,y,size,layoutRevision,petLevel()].join('/');
   if (!b.box || b.layout!==layout) {
     if (b.chat && occupied({x:x-size*.4,y:y-size*.88,w:size*.87,h:size*.86})) {
       hush(); return Infinity;
@@ -1267,11 +1316,11 @@ function drawSpeech() {
     b.index=clamp(b.index,0,p.pages-1);
   }
   const p=b.box, dots=b.wait?Math.floor(now/260)%3:0;
-  const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b,skin().id].join('/');
+  const key=[p.width,p.height,p.side,p.aim,b.index,dots,!!b.hover,editor===b,skin().id,petLevel()].join('/');
   const pos=[screen.id,p.x,p.y].join(',');
   if (b.key!==key || b.pos!==pos) {
     const patch={x:p.x,y:p.y};
-    if (b.key!==key) Object.assign(patch,{w:p.w,h:p.h,hit:true,level:'desktop',draw:comicInk(b,p,dots)});
+    if (b.key!==key) Object.assign(patch,{w:p.w,h:p.h,hit:true,level:petLevel(),draw:comicInk(b,p,dots)});
     paint('message',patch);
     b.key=key; b.pos=pos;
   }
@@ -1285,6 +1334,7 @@ function chatTab() {
 }
 async function replyHere() {
   if (!screen || screen.full || grab || editor || chat.prompting || chat.pending || chat.autoBusy) return;
+  noteInteraction();
   if (!enabled('talk') || chatProblem() || !chat.session) return chatTab();
   now=Date.now();
   if (game || visit) home();
@@ -1355,6 +1405,464 @@ function speechEvent(e) {
   tick();
 }
 
+// 随身道具与收藏册共用一套绘制指令。100 单位画布，所有颜色来自本地色板。
+function brush(draw,ox,oy,width) {
+  const k=width/100;
+  const add=(...a)=>draw.push(a.map(v=>typeof v==='number'?rounded(v):v).join(' '));
+  return {
+    dot:(x,y,r,c)=>add('circle',ox+x*k,oy+y*k,r*k,c),
+    box:(x,y,w,h,r,c)=>add('rect',ox+x*k,oy+y*k,w*k,h*k,r*k,c),
+    line:(x,y,u,v,t,c)=>add('line',ox+x*k,oy+y*k,ox+u*k,oy+v*k,Math.max(.8,t*k),c)
+  };
+}
+const goodies=[
+  ['flower','小雏菊','Daisy'],['fish','糖果鱼','Candy fish'],['star','流星糖','Star'],
+  ['leaf','四叶草','Clover'],['bell','小铃铛','Bell'],['moon','月亮饼','Mooncake']
+];
+function keepsake(draw,id,ox,oy,w,t=0) {
+  const {dot,line,box}=brush(draw,ox,oy,w);
+  const dark='#75404C',rose='#FF8A94',light='#FFF5D4',gold='#FFC550',green='#58BA90';
+  const orbit=(n,r,f)=>{for(let i=0;i<n;i++) {
+    const a=2*Math.PI*i/n;f(50+Math.sin(a)*r,49-Math.cos(a)*r,i);
+  }};
+  if (id==='flower'||id==='leaf') {
+    const leafy=id==='leaf';
+    line(48,50,58,87,7,'#28776A');line(58,81,75,72,9,green);
+    for(const edge of [true,false]) orbit(leafy?4:6,22,(x,y)=>{
+      dot(x,y-7,(leafy?21:17)-(edge?0:4),edge?(leafy?'#327B66':'#C75569'):(leafy?green:'#FFCCCE'));
+    });
+    dot(50,42,15,dark);dot(50,42,12,gold);dot(46,38,4,light);
+  } else if (id==='fish') {
+    for(const side of [-1,1]) {
+      const v=50+side*17+4*Math.sin(t);
+      line(34,50,14,v,19,dark);line(34,50,14,v,12,rose);
+    }
+    box(27,22,65,56,27,dark);box(31,26,57,48,23,'#68CFDD');
+    line(49,32,43,63,7,light);dot(71,46,5,dark);dot(76,57,4,rose);
+    line(54,55,47,60,7,'#268C9A');
+  } else if (id==='star') {
+    for(const outer of [true,false]) orbit(5,33,(x,y)=>line(50,50,x,y,outer?21:13,outer?dark:gold));
+    dot(50,49,22,gold);dot(43,49,3.6,dark);dot(57,49,3.6,dark);dot(47,30,4,light);
+  } else if (id==='bell') {
+    dot(50,21,14,dark);dot(50,21,9,rose);dot(50,57,35,dark);dot(50,57,31,gold);
+    box(14,48,72,12,6,dark);box(17,50,66,7,4,light);dot(50,73,7,dark);
+    line(50,72,50,90,4,dark);dot(36,39,6,light);
+  } else {
+    orbit(10,30,(x,y)=>dot(x,y,12,'#B9673F'));dot(50,49,37,'#F3A453');
+    dot(50,49,30,light);dot(59,41,24,'#F3A453');dot(67,30,6,light);
+  }
+}
+function propName() {
+  if (grab || game || visit || quiet || screen.saver || !enabled('effects')) return '';
+  if (state==='sulk') return 'back';
+  if (outing && ['run','cross','pack','hop'].includes(state)) return 'pack';
+  if (enabled('party') && (state==='preview' || listening()) && ['listen','groove'].includes(action) && now<partyUntil) return instrument;
+  if (enabled('daily') && period()==='night' && ['rest','greeting','doze','sleep','goodnight'].includes(state)) return 'cap';
+  if (state==='caught') return 'oops';
+  return '';
+}
+function costume(kind,id) {
+  const draw=[sprite(id,0,0,size)];
+  if (!kind) return draw;
+  const {dot,line,box}=brush(draw,0,0,size);
+  const [edge,fur,pad]=skin().paw,[mint,pink]=skin().notes;
+  const ink='#623447', cream='#FFF4CF', gold='#FFCB61';
+  const beat=Math.sin(now/96), bounce=2*beat;
+  if (kind==='guitar') {
+    const y=78+bounce;
+    line(50,y,75,y-21,8,ink);line(50,y,76,y-22,4,gold);dot(76,y-22,4,ink);
+    for(const [color,d] of [[ink,0],[pink,2]]) {
+      dot(33,y,12-d,color);dot(45,y-4,10-d,color);
+    }
+    dot(41,y-2,5,ink);line(30,y+3,71,y-18,1,cream);
+    dot(57,y-11,4,edge);dot(57,y-11,3,fur);dot(32,y-4+bounce,4,edge);dot(32,y-4+bounce,3,fur);
+  } else if (kind==='drum') {
+    box(26,73,40,21,6,ink);box(28,75,36,16,5,pink);
+    for(const x of [31,45,59]) line(x,77,x+3,90,2,gold);
+    box(23,70,46,9,5,ink);box(25,71,42,6,3,cream);
+    for(const s of [-1,1]) {
+      const v=65+s*beat*8;
+      line(46+s*20,63,46+s*6,v,3,ink);dot(46+s*6,v,3.3,gold);
+      dot(46+s*20,63,5,edge);dot(46+s*20,63,4,fur);
+    }
+  } else if (kind==='pack') {
+    const l=action==='run_left'?52:23, y=48+bounce;
+    box(l+7,y-6,11,11,5,ink);box(l,y,26,29,7,ink);box(l+2,y+2,22,25,6,'#D67752');
+    box(l+2,y+2,22,12,5,gold);box(l+10,y+10,6,7,2,ink);
+    line(l+4,y+22,l+20,y+22,3,cream);
+  } else if (kind==='back') {
+    // 背对主人坐下，耳尖、围巾和摆动的尾巴跟随当前皮肤。
+    draw.length=0;
+    const [outline,shadow,base,lit,tuft,tip,tailGlow,ribbon]={
+      cat:['#91564B','#F4BCAE','#FFE6D3','#FFF9ED','#FFFDF4','#58CDE2','#BFFFE9','#43B9A2'],
+      midnight:['#171529','#26263F','#373755','#4B4C6D','#8687AC','#1856DD','#48E7F7','#6373C8'],
+      fox:['#603032','#B84628','#E46230','#FF9354','#FFCF94','#FFE3CA','#FFFCF1','#177C73']
+    }[skin().id];
+    const sway=Math.sin(now/430);
+    // 围巾在后颈打结；尾巴按弧线逐渐变细，摆动时根部留在原位。
+    for(const [color,d] of [[outline,0],[shadow,1.5],[base,3],[lit,5]]) {
+      box(23+d,55+d,45-d*2,39-d*1.55,18-d*.6,color);
+      for(const s of [-1,1]) dot(45+s*19,86-d*.5,8-d*.48,color);
+    }
+    const tail=(i,d,c)=>{
+      const t=i/22;
+      const r=9+4*Math.sin(t*Math.PI)-Math.pow(t,5)*8.2-d;
+      if (r>0) dot(47+34*Math.sin(t*1.93)+4*t*sway-d*.38,86-50*t*t-d*.57,r,c);
+    };
+    for (const d of [0,1.6,3.8,6]) for(let i=0;i<=22;i++) {
+      const red=skin().id==='fox' && i<12;
+      tail(i,d,d===0?outline:red?(d<3?shadow:base):d<3?tip:d<5?tailGlow:tuft);
+    }
+    for(const [color,d] of [[outline,0],[shadow,1.4],[base,3.3],[lit,5.8]]) {
+      const ear=skin().id==='fox' && d>0?'#4C3037':color;
+      for(const s of [-1,1]) {
+        for(let i=0;i<11;i++) dot(44+s*(26-i*.7),13+i*2,Math.max(.1,4+i*1.06-d*.62),ear);
+        dot(44+s*27,46,8-d*.65,color);
+        dot(44+s*24,54,8-d*.66,color);
+      }
+      box(11+d,17+d*.46,66-2*d,47-1.75*d,23-d*.5,color);
+    }
+    for(const s of [-1,1]) {
+      line(44+s*25,15,44+s*26,24,1.6,tuft);
+      for(let i=0;i<3;i++) line(44+s*25,39+i*6,44+s*(30-i),37+i*7,3,lit);
+      line(44+s*22,65,44+s*8,68,5,outline);
+      line(44+s*22,65,44+s*8,68,3,ribbon);
+      line(44+s*3,68,44+s*10,74,6,outline);
+      line(44+s*3,68,44+s*10,74,4,ribbon);
+    }
+    dot(44,68,5,outline);dot(44,68,3.5,gold);dot(43,67,1.5,cream);
+    for(const i of [-1,0,1]) {
+      line(44+i*8,22,44+i*7,28+(i?0:4),4,base);
+      line(44+i*8,22,44+i*7,25,2,shadow);
+    }
+    line(28,25,35,22,2,tuft);dot(25,28,1.4,tuft);
+    line(78,14,84,8,2.3,pink);line(80,21,90,20,2.3,pink);
+  } else if (kind==='cap') {
+    const x=sleepy()?31:43,y=sleepy()?49:23;
+    dot(x,y-5,12,'#6956A8');line(x,y-10,x+15,y-8,8,'#8776C7');
+    dot(x+17,y-7,5,cream);box(x-15,y-4,31,8,4,'#B5A6E6');dot(x-4,y-9,2.6,gold);
+  } else if (kind==='oops') {
+    dot(77,26,4,'#51B9DA');line(77,20,77,26,4,'#51B9DA');dot(76,25,1,cream);
+  }
+  return draw;
+}
+
+// 礼物只在真正领取后入册。把未领的一份也保留下来，避免切屏或重启时丢失。
+const albumKey='keepsakes';
+const book=desk.storage.get(albumKey,null);
+const counts=goodies.map((_,i)=>clamp(Math.floor(Number(book?.counts?.[i])||0),0,9999));
+let pendingGift=Number.isInteger(book?.pending) && goodies[book.pending]?book.pending:-1;
+let giftUntil=0, giftPress=false, giftAt=now+150000, dreamAt=Infinity, dream=null, tokenFrame='';
+function saveAlbum() { desk.storage.set(albumKey,{counts:counts.slice(),pending:pendingGift}); }
+function offerGift() {
+  if (!enabled('gifts')) return false;
+  if (pendingGift<0) {
+    const missing=goodies.map((_,i)=>i).filter(i=>!counts[i]);
+    pendingGift=missing.length?pick(missing):Math.floor(Math.random()*goodies.length);
+    saveAlbum();
+  }
+  giftUntil=now+16000;
+  giftAt=now+random(720000,1200000);
+  animate('present','wave',2300);
+  say('点一下礼物，送给你！','Tap your gift!',2400);
+  return true;
+}
+function collectGift() {
+  if (pendingGift<0) return;
+  const index=pendingGift, [,zh,en]=goodies[index];
+  counts[index]=Math.min(9999,counts[index]+1);
+  pendingGift=-1;giftUntil=0;saveAlbum();clearToken();
+  rememberMoment('主人收下了我送的'+zh);
+  if (screen && !screen.full && !grab && !sleepy() && !game && !visit && !quiet) {
+    heartsUntil=now+1600;
+    say('收好啦 · '+zh,en+' collected');
+  }
+  tick();panel(true);
+}
+function clearToken() {
+  if (tokenFrame) paint('token',null);
+  tokenFrame='';giftPress=false;
+}
+function drawToken() {
+  const gift=pendingGift>=0 && now<giftUntil && enabled('gifts') && ['present','rest','listen','emote'].includes(state);
+  const asleep=dream && state==='sleep' && now<dream.until && enabled('dreams');
+  if ((!gift && !asleep) || grab || quiet || screen.saver || game || visit || bubble?.chat || !enabled('effects')) {
+    clearToken();return Infinity;
+  }
+  const w=clamp(Math.round(size*(gift ? .44 : .69)),40,100);
+  const v=gift?pendingGift:dream.index;
+  const body={x:x-size*.4,y:y-size*.8,w:size*.84,h:size*.79};
+  const pos=gift?[[.62,.27],[-.62,.27],[0,1.25]]:[[.32,1.18],[-.32,1.18],[.78,.63],[-.78,.63]];
+  const box=pos.map(([a,b])=>({x:Math.round(x+size*a-w/2),y:Math.round(y-size*b-w/2),w,h:w}))
+    .find(p=>fits(p) && !occupied(p) && (!bubble?.box || !intersects(p,bubble.box)));
+  if (!box || occupied(body)) {clearToken();return 220;}
+  const k=[v,gift,petLevel(),screen.id,box.x,box.y,w,Math.floor(now/115)].join('/');
+  if (tokenFrame===k) return 115;
+  const draw=[],dy=2*Math.sin(now/290);
+  const {dot,box:rect}=brush(draw,0,dy,w);
+  if (gift) {
+    dot(50,50,43,'#A8605B');dot(50,50,39,'#FFF4D8');
+    dot(77,18,10,'#FFBC50');dot(75,16,4,'#FFFFE5');
+  } else {
+    for (const [c,d] of [['#8274B3',0],['#FFF9F3',3]]) {
+      rect(4+d,9+d,92-d*2,66-d*2,32-d,c);
+      dot(36,76,10-d,c);dot(24,88,6-d*.6,c);
+    }
+  }
+  keepsake(draw,goodies[v][0],w*.16,dy+w*(gift ? .16 : .08),w*.68,now/200);
+  paint('token',{...box,hit:gift,level:petLevel(),draw});tokenFrame=k;
+  return 115;
+}
+
+let wand=null, featherShown=false;
+function hideFeather() {
+  if (featherShown) paint('feather',null);
+  featherShown=false;
+}
+function stopWand() {
+  wand=null;hideFeather();
+  if (chase?.wand) relax();
+}
+function waveWand(e) {
+  if (e.type==='far') {wand.point=null;hideFeather();return;}
+  if (e.type!=='near' || !Number.isFinite(e.x) || !Number.isFinite(e.y)) return;
+  const box={x:Math.round(e.x)-28,y:Math.round(e.y)-14,w:56,h:72};
+  if (!fits(box) || occupied(box)) {wand.point=null;hideFeather();return;}
+  wand.point=box;
+  wand.until=now+28000;
+  if (chase || now<wand.next) return;
+  const dx=e.x-x;
+  if (Math.abs(dx)<size*.62 && Math.abs(e.y-y+size*.6)<size) {
+    wand.next=now+1550;heartsUntil=now+950;
+    animate('emote','jump');
+  } else if (beginChase(e.x,true)) {
+    chase.wand=true;wand.next=now+1100;
+  } else gaze={id:dx>0?6:4,at:now};
+}
+function drawFeather() {
+  const box=wand?.point;
+  if (!box || !fits(box) || occupied(box)) {hideFeather();return Infinity;}
+  const draw=[],{line,dot}=brush(draw,0,0,56);
+  const a=48+15*Math.sin(now/160);
+  line(50,22,a,61,2,'#784969');dot(a,61,6,'#FFCE61');
+  for (const s of [-1,1]) {
+    const u=a+18*s, color=s>0?'#43C1C0':'#FF7790';
+    line(a,66,u,100,14,color);dot(u,100,7,color);
+    line(a,66,u,101,2,'#FFF1DB');
+  }
+  line(a,64,a-7,112,10,'#B097EE');line(a,64,a-7,112,2,'#FFF1DB');
+  paint('feather',{...box,level:petLevel(),hit:false,draw});featherShown=true;
+  return 50;
+}
+
+let instrument='guitar', partyUntil=0, nextParty=Infinity;
+let outingsAt=now+900000, outing=null, nextEdge=now+85000, lastLift=0, lifts=0;
+let still=null, nextCuddle=now+9000, nextRoutine=now+35000, lastPeriod='';
+const period=()=>{
+  const h=new Date(now).getHours();
+  return h<6||h>=22?'night':h<11?'morning':h<14?'noon':'day';
+};
+const freeToPlay=()=>screen && !screen.full && !screen.saver && !screen.idle && !quiet &&
+  !game && !visit && !grab && !editor && !chat.pending && !chat.autoBusy && !chat.prompting &&
+  !bubble?.chat && !dockTrip && !journey && !chase && !sequence;
+function previewMusic() {
+  if (enabled('party')) solo();
+  animate('preview','listen',clips.listen.ms*2);
+}
+function solo() {
+  instrument=instrument==='guitar'?'drum':'guitar';
+  partyUntil=now+7200;nextParty=now+random(24000,45000);
+}
+function startOuting(manual) {
+  const other=displays.some(v=>v!==screen && !v.full && !v.saver && !v.idle);
+  if (!enabled('outing') || (!manual && (!enabled('roam') || (other && !enabled('cross'))))) return false;
+  outing={origin:screen.id,homeX:x/screen.w,phase:'pack',manual,deadline:now+65000,
+    solo:!other,until:now+1600};
+  outingsAt=now+1200000;
+  animate('pack','tail',1600);
+  say('哼，背上小包出走啦','Off I go!',1500);
+  return true;
+}
+function edgeSide() {
+  const p=ground(x), dir=x<(p.l+p.r)/2?-1:1;
+  if (p.kind==='dock') return null;
+  const left=p.kind==='left' || (p.kind==='floor' && dir<0);
+  const goal=left?p.l:p.r;
+  const zone={x:Math.min(x,goal)-size*.42,y:y-size,w:Math.abs(goal-x)+size*.92,h:size};
+  if (!fits(zone) || occupied(zone)) return null;
+  return {goal,left};
+}
+function peekEdge() {
+  const e=edgeSide();
+  if (!e) return false;
+  if (Math.abs(x-e.goal)>10) {run(e.goal);movement.peek=e.left?'right':'left';}
+  else animate('edge','peek_'+(e.left?'right':'left'),3400);
+  return true;
+}
+function stepOuting() {
+  const trip=outing;
+  const origin=screenOf(trip.origin);
+  if (!enabled('outing') || now>=trip.deadline || (!trip.manual && (!enabled('roam') || (!trip.solo && !enabled('cross')))) ||
+      (!trip.solo && (!origin || origin.full))) {
+    outing=null;sit(null,x);relax();return;
+  }
+  if (journey || ['hop','cross','fall','landed'].includes(state) || now<end && state!=='rest') return;
+  if (trip.phase==='pack') {
+    trip.phase='away';
+    if (trip.solo) {
+      if (!peekEdge()) animate('edge','peekaboo',2600);
+    } else if (!travel(trip.manual)) {outing=null;relax();}
+  } else if (trip.phase==='away') {
+    trip.phase='wait';
+    animate('edge','peekaboo',5200);
+    say('你在找我吗？','Miss me yet?');
+  } else if (trip.phase==='wait') {
+    trip.phase='return';
+    if (screen!==origin && origin && travel(trip.manual,origin)) return;
+    relax(500);
+  } else {
+    outing=null;
+    const lane=ground(x);
+    run(clamp(trip.homeX*screen.w,lane.l,lane.r));
+    heartsUntil=now+1850;say('还是你身边好','Home sweet home!');
+    rememberMoment('背小包出走了一圈，又回来找主人');
+  }
+}
+function lifeTick() {
+  if (!screen || grab) return;
+  if (outing && (!enabled('outing') || now>=outing.deadline || (!outing.solo && !screenOf(outing.origin)))) {
+    outing=null;sit(null,x);relax();
+  }
+  if (quiet || screen.saver || screen.idle) {
+    still=null;stopWand();sequence=null;
+    if (outing) {outing=null;sit(null,x);relax();}
+    return;
+  }
+  if (wand && (now>=wand.until || !enabled('pointer') || !enabled('effects') ||
+      (!freeToPlay() && !chase?.wand))) stopWand();
+  if (state==='sleep' && enabled('dreams') && enabled('effects')) {
+    if (now>=dreamAt) {
+      dream={index:pick([0,1,2,3,4,5]),until:now+4500};
+      dreamAt=now+random(14500,26000);
+    } else if (dream && now>=dream.until) {
+      dream=null;
+      if (napKind==='short' && Math.random()<.28) {wake();say('差点抓到啦！','Almost caught it!');}
+    }
+  }
+  if (visit && enabled('eggs') && visit.path.island && !visit.part && !listening() &&
+      state==='rest' && now>=visit.napAt) {
+    visit.napAt=Infinity;
+    animate('islandNap','sleep',5100);
+  }
+  if (enabled('party') && listening() && state==='listen' && now>=nextParty) solo();
+  if (wand || outing || !freeToPlay() || panelOpen || bubble || !['rest','listen'].includes(state)) return;
+  if (still && now-still.at>=4800 && now>=nextCuddle && enabled('eggs') && enabled('pointer') &&
+      enabled('roam') && !perch && !listening()) {
+    const p=ground(x), dx=still.x-x;
+    const goal=clamp(still.x-Math.sign(dx)*size*.64,p.l,p.r);
+    if (Math.abs(dx)>.82*size && Math.abs(still.y-y)<size*1.3 && Math.abs(goal-x)>12 &&
+        !occupied({x:Math.min(goal,x)-size*.42,y:y-size,w:Math.abs(goal-x)+size,h:size})) {
+      run(goal);movement.cuddle=true;still=null;nextCuddle=now+90000;return;
+    }
+  }
+  if (occupied({x:x-size*.42,y:y-size*.86,w:size*.9,h:size*.83})) return;
+  if (enabled('gifts') && enabled('effects') && now>=giftAt && pendingGift<0) return offerGift();
+  if (state!=='rest' || listening() || perch || now<giftUntil) return;
+  if (now>=outingsAt && startOuting(false)) return;
+  if (enabled('daily') && now>=nextRoutine && now>restUntil && lastPeriod!==period()) {
+    lastPeriod=period();nextRoutine=now+60000;
+    if (lastPeriod==='morning') {
+      animate('stretch','wake');say('早呀，伸个懒腰～','Morning stretch!');
+      return;
+    }
+    if (lastPeriod==='noon' && enabled('nap')) {say('午休一下…','Nap time…');nap('short');return;}
+    if (lastPeriod==='night') {say('我戴着睡帽陪你','Keeping you company');animate('goodnight','blink');return;}
+  }
+  if (enabled('roam') && enabled('eggs') && now>=nextEdge) {nextEdge=now+random(120000,210000);peekEdge();}
+}
+function noteInteraction() {
+  outingsAt=now+900000;
+  still=null;sequence=null;
+  if (outing) {
+    outing=null;
+    if (!grab) {sit(null,x);relax();}
+  }
+  stopWand();
+}
+function soothe() {
+  lifts=0;
+  heartsUntil=now+1800;
+  rememberMoment('刚被主人摸头哄好了');
+  animate('emote','tail');
+  say('好啦，原谅你啦','All forgiven!');
+}
+const extras=[
+  ['mischief','E7C9','偷偷捣蛋','Sneak up on icons'],
+  ['outing','E7F8','离家出走','Little trips'],
+  ['gifts','E7BF','送你礼物','Bring gifts'],
+  ['dreams','E708','睡梦气泡','Dream bubbles'],
+  ['moods','EB52','小情绪','Little moods'],
+  ['daily','E823','昼夜作息','Daily rhythm'],
+  ['party','E7F6','音乐派对','Music party'],
+  ['eggs','E734','桌面彩蛋','Desktop surprises'],
+  ['chain','E8AB','AI 连续动作','AI action sequences']
+];
+function adventurePanel() {
+  const cards=[
+    ['wand','E7C9',wand?'收起猫棒':'逗猫棒',wand?'Stop':'Teaser'],
+    ['trip','E7F8',outing?'叫回来':'出走',outing?'Return':'Trip'],
+    ['surprise','E7BF',pendingGift<0?'要礼物':'收礼物',pendingGift<0?'Gift':'Collect'],
+    ['prank','E734','捣蛋','Prank']
+  ];
+  return [
+    ...cards.map(([act,icon,zh,en])=>({tag:'cell',cols:4,act,icon,right:tr(zh,en)})),
+    {tag:'text',size:12.5,text:wand?tr('在釉团附近晃动鼠标，停玩 28 秒自动收起。','Move near your pet. Stops after 28s of inactivity.'):
+      tr('播放音乐看演出，睡着后等一场梦。','Play music for a show or let your pet dream.')},
+    {tag:'row',icon:'E8F1',bold:true,text:tr('礼物收藏册','Keepsakes'),right:counts.filter(Boolean).length+' / '+goodies.length},
+    {tag:'columns',cols:3,items:goodies.map(([id,zh,en],i)=>{
+      const got=counts[i], active=pendingGift===i;
+      const draw=['rect 1 2 88 76 12 '+(active?'accent':'track')];
+      if (got || active) keepsake(draw,id,24,6,42);
+      else draw.push('icon 35 17 20 E72E fg2');
+      draw.push('text 1 51 88 21 12 c '+(active?'#FFFFFF':'fg')+' '+
+        (active?tr('点我收下','Collect'):got?tr(zh,en)+' ×'+(got>99?'99+':got):tr('未发现','Hidden')));
+      return [{tag:'canvas',w:90,size:80,draw,...(active?{act:'surprise'}:{})}];
+    })},
+    {tag:'gap'},
+    ...extras.map(([key,icon,zh,en])=>({tag:'switch',icon,act:'pref_'+key,check:enabled(key),text:tr(zh,en)}))
+  ];
+}
+function adventure(act) {
+  now=Date.now();
+  if (act==='surprise' && pendingGift>=0) return collectGift();
+  if (!screen || screen.full || grab || editor || chat.autoBusy || chat.pending || chat.prompting) return;
+  const stop=act==='wand' && wand, back=act==='trip' && outing;
+  interaction++;
+  noteInteraction();
+  if (stop) return tick();
+  if (back) {
+    const origin=screenOf(back.origin);
+    home();
+    if (origin && origin!==screen && !origin.full) travel(false,origin);
+    return tick();
+  }
+  if (game || visit || perch || sleepy() || dockTrip || journey || state==='hop') home();
+  hush();
+  if (quiet) say('先恢复自动活动吧','Resume play first');
+  else if (act==='wand') {
+    if (enabled('pointer') && enabled('effects')) {
+      wand={until:now+28000,next:0};relax(29000);say('快晃晃鼠标！','Wiggle your mouse!');
+    } else say('打开鼠标互动和动效吧','Enable pointer and effects');
+  } else if (act==='trip') {
+    if (!startOuting(true)) say('先开启离家出走吧','Enable little trips');
+  } else if (act==='prank') {
+    if (!enabled('mischief') || !enabled('poke') || !dockIcons(screen.dock||{}).length || !startDock(true))
+      say('需要可拨动的图标哦','I need a Dock icon');
+    else dockTrip.sneak=true;
+  } else if (!offerGift()) say('先开启礼物吧','Enable gifts');
+  tick();panel(true);
+}
+
 function draw() {
   if (state==='between') return end-now;
   const c = clips[action], dt = Math.max(0,now-began);
@@ -1373,20 +1881,30 @@ function draw() {
     foot -= 4*t*(1-t)*clamp(y-area().t-size*.9,0,size*.55);
   }
   const sideBoxNow=dockTrip?.side && dockTrip.zone;
-  const left=sideBoxNow?sideBoxNow.x:rounded(x-c.anchor[0]*size/320);
+  const edge=state==='edge' || state==='scout';
+  const anchorX=edge && action==='peek_left'?area().r-size*.05:edge && action==='peek_right'?area().l+size*.05:x;
+  if (edge && action!=='peekaboo') foot-=size*.45;
+  if (dockTrip?.sneak && enabled('eggs') && !sideBoxNow && dockTrip.hit)
+    foot-=Math.sin(clamp((dt-710)/480,0,1)*Math.PI)*size*.16;
+  const left=sideBoxNow?sideBoxNow.x:rounded(anchorX-c.anchor[0]*size/320);
   const top=sideBoxNow?sideBoxNow.y:rounded(foot-c.anchor[1]*size/320);
   // 桌宠和气泡默认在应用窗口之下。拖动时原生窗口正捕获鼠标，不能切换
   // 它的层级（宿主会重建 HWND）。用透明的第 45 格保留捕获，另画可穿透的拎起姿势。
-  const level=grab ? grab.level : visit ? 'top' : 'desktop';
+  const level=grab ? grab.level : catLevel();
   const carrying=!!grab?.moved && level==='desktop';
-  const near=enabled('pointer') && !game && !quiet && !carrying ? Math.round(size*(lively()&&!visit?2.8:.8)) : 0;
+  const reach=wand ? Math.min(4000,Math.ceil(Math.hypot(screen.w,screen.h))) :
+    Math.round(size*(lively()&&!visit ? 2.8 : .8));
+  const near=enabled('pointer') && !game && !quiet && !carrying ? reach : 0;
   // 趴在底板上时裁掉底边，图标区域始终接收鼠标。
   const visibleH=dockTrip && !dockTrip.side && screen.dock && y<=screen.dock.y ? clamp(Math.floor(screen.dock.y-top),1,size) : size;
-  const pos = [screen.id,left,top].join(','), pic = [skin().id,size,frame.id,near,level,carrying,visibleH].join('/');
+  const prop=propName();
+  const propInterval=prop==='back'?140:['guitar','drum','pack'].includes(prop)?90:Infinity;
+  const cue=Math.floor(now/propInterval);
+  const pos = [screen.id,left,top].join(','), pic = [skin().id,size,frame.id,near,level,carrying,visibleH,prop,cue].join('/');
   if (held && !carrying) { paint('held',null); held=false; }
   if (pic!==lastPic || pos!==lastPos) {
     const patch = {x:left,y:top};
-    if (pic!==lastPic) Object.assign(patch,{w:size,h:visibleH,hit:true,near,level,draw:[sprite(carrying?45:frame.id,0,0,size)]});
+    if (pic!==lastPic) Object.assign(patch,{w:size,h:visibleH,hit:true,near,level,draw:costume(prop,carrying?45:frame.id)});
     paint('kitten',patch);
     if (carrying) {
       const overlay={x:left,y:top};
@@ -1402,17 +1920,19 @@ function draw() {
     delay = Math.min(delay,screen.saver ? 36 : 16);
   if (visit) delay=Math.min(delay,visit.until-now);
   delay=Math.min(delay,drawEffects(left,top));
-  return Math.min(delay,drawSpeech());
+  return Math.min(delay,drawSpeech(),drawToken(),drawFeather(),propInterval);
 }
 function tick() {
   clearTimeout(tickId);
   now=Date.now();
   if (!screen || screen.full) return;
+  if (sequence && now>=sequence.deadline) sequence=null;
   if (grab && now-grab.since>60000 && now-grab.last>30000) {
     if (grab.moved) { rememberScreen();drop(x,y); }
     grab=null;
   }
   if (state==='sleep' && now>=napUntil && !(napKind==='idle' && (screen.idle || screen.saver))) wake();
+  lifeTick();
   advance();
   const delay = draw();
   maybeInitiate();
@@ -1426,6 +1946,8 @@ function menu() {
   const commands = [
     ['speak','和釉团聊天','Chat with Youtuan'],
     ['wardrobe','试衣间','Wardrobe'],
+    ['wand',wand?'收起逗猫棒':'逗猫棒',wand?'Put teaser away':'Feather teaser'],
+    ['pin',enabled('pin')?'取消置顶':'始终置顶',enabled('pin')?'Unpin':'Always on top'],
     ['pet','摸摸头','Pet'],
     ['jump','跳一下','Jump'],
     ['butterfly','扑蝴蝶','Chase a butterfly'],
@@ -1444,14 +1966,14 @@ function menu() {
 }
 let menuKey='';
 function syncMenu() {
-  const key = [!!game,sleepy(),quiet,!!visit,displays.length].join(',');
+  const key = [!!game,sleepy(),quiet,!!visit,displays.length,petLevel(),!!wand].join(',');
   if (key===menuKey) return;
   menuKey=key;
   desk.menu(menu());
 }
 // 互动区固定三列，卡片短标签与右键菜单的完整描述分别排版。
 let page=0;
-const pages=[tr('陪我玩','Play'),tr('聊天','Chat'),tr('偏好设置','Settings'),tr('试衣间','Skins')];
+const pages=[tr('陪我玩','Play'),tr('聊天','Chat'),tr('偏好设置','Settings'),tr('试衣间','Skins'),tr('奇遇','Fun')];
 const previews=[
   ['idle',tr('待机','Idle')],['wave',tr('挥爪','Wave')],['run_right',tr('跑步','Run')],
   ['listen',tr('听歌','Music')],['sleep',tr('睡觉','Sleep')]
@@ -1488,6 +2010,7 @@ function wardrobe() {
 const energies=[tr('悠闲','Relaxed'),tr('适中','Normal'),tr('活泼','Playful')];
 const levels=['0.55','1','1.6'];
 const switches=[
+  ['pin','E718','始终置顶','Always on top'],
   ['roam','E7C1','随机跑动','Roam'],
   ['cross','E7F8','自动跨屏跑动','Roam across displays'],
   ['dockplay','E7F4','在 Dock 边玩耍','Dock play'],
@@ -1565,6 +2088,7 @@ function planChat() {
     Math.max(Date.now()+60000,chat.last ? chat.last+interval()*60000 : 0) : Infinity;
 }
 function autoReady() {
+  if (wand || outing || sequence) return false;
   if ((!autonomy() && !(proactive() && enabled('talk'))) || !chat.session || !screen || screen.full ||
       screen.idle || screen.saver || quiet || grab || visit || game || bubble ||
       !['listen','rest'].includes(state)) return false;
@@ -1592,7 +2116,7 @@ function endpoint() {
   if (match[1].toLowerCase()==='http' && !['127.0.0.1','localhost'].includes(match[2].toLowerCase())) return '';
   return base.endsWith('/chat/completions') ? base : base+'/chat/completions';
 }
-// 只持久化 DPAPI 密文或用户确认过的免密选择。恢复时不解密、不联网。
+// 只持久化 DPAPI 密文或用户确认过的免密选择。启动时不解密、不联网。
 // 完整接口 URL 同时用于匹配记录和 DPAPI 绑定。不同的服务无法复用密钥。
 const savedKey='aiConnection';
 const validBlob=b=>typeof b==='string' && b.length>=128 && b.length<=8192 &&
@@ -1632,42 +2156,57 @@ function pauseConnection() {
   clearChat(true);
   if (c) writeConnection({...c,paused:true});
 }
-function credentialCommand(site,blob) {
-  // DeskGlaze 直接创建进程。只传校验过的地址和密文，命令行永远不含明文密钥。
-  if (!site || site!==endpoint() || (blob!==undefined && !validBlob(blob))) throw Error('Invalid binding');
-  const mode=blob===undefined?'Prompt':'Unlock';
+// 宿主合并 stdout 和 stderr，PowerShell 的警告可能在结果前面。只读唯一且完整的末行，
+// 不把管道输出、命令行或异常详情显示在面板上。
+async function vault(mode,site,blob) {
+  if (!site || site!==endpoint() || (mode!=='Prompt' && !validBlob(blob))) throw Error('binding');
   const cmd='powershell.exe -NoLogo -NoProfile -NonInteractive -STA -File ".\\vault.ps1" -Mode '+
-    mode+' -Site "'+site+'" -Language '+tr('zh','en');
-  return blob===undefined?cmd:cmd+' -Blob '+blob;
+    mode+' -Site "'+site+'" -Language '+tr('zh','en')+(mode==='Prompt'?'':' -Blob "'+blob+'"');
+  let output;
+  try { output=await desk.run(cmd,{timeout:mode==='Prompt'?60:20}); }
+  catch { throw Error('launch'); }
+  const lines=String(output).trimEnd().split(/\r?\n/);
+  const result=lines.pop();
+  if (!result.startsWith('YT1:') || lines.some(l=>l.startsWith('YT1:'))) throw Error('protocol');
+  const value=result.slice(4);
+  if (value==='SYSTEM') throw Error('system');
+  if (value==='UNLOCK') throw Error('unlock');
+  if (mode==='Prompt' && value==='CANCEL') return null;
+  if (mode==='Prompt' && value.startsWith('DPAPI:') && validBlob(value.slice(6))) return value.slice(6);
+  if (mode==='Verify' && value==='OK') return true;
+  if (mode==='Unlock' && /^KEY:[\x21-\x7e]{1,2048}$/.test(value)) return value.slice(4);
+  throw Error('protocol');
 }
-async function promptCredential() {
+function vaultError(err) {
+  if (err.message==='unlock') return tr('Windows 无法解密。请在原电脑、原账户下重试，或重新加密保存密钥。','Cannot decrypt. Use the original Windows account and device or save the key again.');
+  if (err.message==='launch') return tr('密钥脚本未能运行或已超时。请检查 PowerShell 和脚本权限，或使用临时密钥。','Key helper failed or timed out. Check PowerShell and script permissions or use a temporary key.');
+  if (err.message==='system') return tr('Windows 密钥服务不可用。请重试或使用临时密钥。','Windows key protection is unavailable. Retry or use a temporary key.');
+  return tr('密钥脚本返回异常。请重新安装完整插件或使用临时密钥。','Unexpected key helper response. Reinstall the full plugin or use a temporary key.');
+}
+async function promptCredential(saved=null) {
   if (chat.prompting || chat.pending || chat.autoBusy || chatProblem()) return;
   const site=endpoint(), generation=++chat.generation;
-  chat.prompting=true;
+  const current=()=>generation===chat.generation && site===endpoint();
+  chat.prompting=saved?'verify':'prompt';
   chat.error='';
   panel(true);
   try {
-    const raw=(await desk.run(credentialCommand(site),{timeout:60})).trim();
-    if (generation!==chat.generation || site!==endpoint()) return;
-    if (raw==='CANCEL') return;
-    const blob=raw.startsWith('DPAPI:') && raw.slice(6);
-    if (!validBlob(blob)) throw Error('Save failed');
-    rememberConnection('dpapi',blob);
-  } catch {
-    if (generation===chat.generation)
-      chat.error=tr('未能保存。请检查 Windows PowerShell 与脚本权限，或使用临时密钥。','Unable to save. Check Windows PowerShell or use a temporary key.');
+    const blob=saved?saved.blob:await vault('Prompt',site);
+    if (!current() || !blob) return;
+    // 使用与实际请求相同的独立进程和地址校验。验证不返回明文，失败保留旧记录。
+    if (!saved) { chat.prompting='verify'; panel(true); }
+    await vault('Verify',site,blob);
+    if (current()) rememberConnection('dpapi',blob);
+  } catch (err) {
+    if (current()) chat.error=vaultError(err);
   } finally {
     if (generation===chat.generation) chat.prompting=false;
     panel(true);
   }
 }
-async function unlockCredential(c) {
-  const raw=(await desk.run(credentialCommand(c.site,c.blob),{timeout:12})).trim();
-  if (!/^KEY:[\x21-\x7e]{1,2048}$/.test(raw)) throw Error('Cannot unlock');
-  return raw.slice(4);
-}
 
 function clearChat(disconnect) {
+  sequence=null;
   recentMove='';
   chat.generation++;
   chat.prompting=chat.temporary=false;
@@ -1680,6 +2219,7 @@ function clearChat(disconnect) {
   planChat();
 }
 function refreshChatConfig() {
+  if (!enabled('chain') || (sequence?.automatic?!autonomy():!enabled('aiact'))) sequence=null;
   const server=JSON.stringify([aiEnabled(),endpoint(),modelName()]);
   const voice=JSON.stringify([styleId(),persona()]);
   if (chat.server!==server) {
@@ -1727,7 +2267,7 @@ function chatPanel() {
     info(tr('手动发送或主动搭话时，会把对话和风格发给指定服务。','Messages and automatic greetings share chat and style with your provider.')),
     ...(hasSaved?[forget]:[])
   ]);
-  if (chat.prompting) return data.concat([info(tr('请在 Windows 密钥窗口中确认。','Check the Windows key dialog.'))]);
+  if (chat.prompting) return data.concat([info(chat.prompting==='verify'?tr('正在本机验证密钥…','Verifying key locally…'):tr('请在 Windows 密钥窗口中确认。','Check the Windows key dialog.'))]);
   if (!chat.session) {
     data.push(
       {tag:'row',icon:'E72E',bold:true,text:tr('确认服务地址','Check your provider')},
@@ -1779,7 +2319,7 @@ function chatPanel() {
     }
   }
   if (hasSaved && !chat.session && !chat.temporary) data.push(forget);
-  if (chat.error) data.push({tag:'text',size:12.5,text:chat.error});
+  if (chat.error) data.splice(1,0,{tag:'text',size:12.5,text:chat.error});
   return data;
 }
 function chatProblem() {
@@ -1828,7 +2368,8 @@ function chatAction(act,text='') {
   else if (act==='chat_secure') return promptCredential();
   else if (act==='chat_resume' && !chat.session) {
     const saved=savedConnection();
-    if (saved) rememberConnection(saved.kind,saved.blob);
+    if (saved?.kind==='dpapi') return promptCredential(saved);
+    if (saved) rememberConnection(saved.kind);
   } else if (act==='chat_anonymous' && !chat.session) rememberConnection('anonymous');
   else if (act==='chat_once' && !chat.session) chat.temporary=true;
   else if (act==='chat_connect' && !chat.session && chat.temporary) {
@@ -1847,9 +2388,34 @@ function chatAction(act,text='') {
   }
   panel(true);
 }
-// 模型只能选一个已知的宠物动作。模型文字不传给菜单、命令行或系统设置。
+// 一条回复最多排四步。只存白名单标识，等前一步真正结束再检查下一步的场景。
+const terminal=['sleep','seek','gift'];
+function planSteps(text,list) {
+  if (!text || !enabled('chain')) return null;
+  const steps=text.split('>');
+  if (steps.length<2 || steps.length>4 || steps.some(id=>!list.includes(id))) return null;
+  if (steps.slice(0,-1).some(id=>terminal.includes(id))) return null;
+  return steps;
+}
+function nextAction() {
+  const plan=sequence;
+  sequence=null;
+  if (now>=plan.deadline || quiet || !enabled('chain') || !aiEnabled() ||
+      (plan.automatic?!autonomy():!enabled('aiact')) || screen.idle || screen.saver || grab || editor) return false;
+  const id=plan.steps.shift();
+  if (!performMove(id,plan.automatic)) return false;
+  recentMove=id;
+  if (plan.steps.length) sequence=plan;
+  return true;
+}
+function requestedSteps(text,list) {
+  if (!text) return null;
+  const parts=text.replace(/^先/,'').split(/[，,、 ]*(?:然后|接着|最后|再)[，,、 ]*/);
+  return planSteps(parts.map(s=>requestedMove(s.replace(/[，,]+$/,''))||'').join('>'),list);
+}
+// 模型文字不传给菜单、命令行或系统设置。
 const moves={
-  sleep:'睡觉',wake:'醒来',seek:'窗口捉迷藏',dock:'和 Dock 图标玩',run:'跑一圈',
+  gift:'送礼物',sleep:'睡觉',wake:'醒来',seek:'窗口捉迷藏',dock:'和 Dock 图标玩',run:'跑一圈',
   butterfly:'扑蝴蝶',top:'去顶栏',clock:'去时钟旁边',island:'去灵动岛旁边',cross:'跑到另一块屏幕',perch:'坐窗沿',home:'回桌面',listen:'戴耳机',
   wave:'挥爪',heart:'爱心',jump:'跳一下',tail:'摇尾巴',peek:'捂眼偷看'
 };
@@ -1859,6 +2425,7 @@ function requestedMove(text) {
   const s=text.trim().toLowerCase().replace(/^(?:釉团|墨夜黑猫|赤焰小狐|小狐狸|黑猫|小猫咪?|猫咪|[，, ])+/,'')
     .replace(/^(?:请你|请|你|快点|快|赶紧|陪我|我们|一起|来|去)+/,'').replace(/[吧呀啦哦嘛啊呢！!。~～ ]+$/,'');
   const keys=[
+    ['gift',/^(?:送我|送|给我)(?:一个|一份|个)?礼物$/],
     ['sleep',/^(?:睡觉|睡一觉|睡会儿?|睡一会儿?|打个盹|休息一下|go to sleep|sleep)$/],
     ['wake',/^(?:醒来?|醒醒|起床|wake up)$/],
     ['seek',/^(?:玩(?:个|一下)?)?(?:捉迷藏|躲猫猫|躲起来|藏起来|hide and seek)$/],
@@ -1873,8 +2440,9 @@ function requestedMove(text) {
   return keys.find(([,match])=>match.test(s))?.[0];
 }
 function choices(automatic) {
-  if (!automatic) return Object.keys(moves);
+  if (!automatic) return Object.keys(moves).filter(id=>id!=='gift' || enabled('gifts'));
   const list=expressions.slice();
+  if (enabled('gifts') && now>=giftAt && pendingGift<0) list.push('gift');
   if (!listening() && enabled('nap')) list.push('sleep');
   if (enabled('roam')) {
     list.push('run');
@@ -1889,7 +2457,8 @@ function choices(automatic) {
   return list;
 }
 function movePrompt(list,automatic,silent) {
-  const tags=list.map(id=>'['+id+']'+moves[id]).join('、');
+  const tags=list.map(id=>'['+id+']'+moves[id]).join('、')+
+    (enabled('chain')?'。可将二至四个可用动作合成一个标记，如 [wave>jump>tail]。睡觉、送礼、捉迷藏只能放最后；捉迷藏包含探头和等主人寻找。':'');
   if (!automatic) return '如果最后一条消息明确要求你做动作，开头输出对应的单个标记，然后一句回应。'+
     '不要把用户自己的计划、否定、引述或过去的对话当成指令。可选：'+tags+'。例如“去睡觉”回复“[sleep] 晚安喵”。';
   return '你可以为自己选一个动作。开头只选一个标记：'+tags+'，或 [skip] 保持原样。'+
@@ -1920,6 +2489,7 @@ function performMove(id,automatic) {
   if (id==='butterfly' && (!enabled('effects') || quiet)) return false;
   hush();
   gaze=null;
+  if (id==='gift') return offerGift();
   if (id==='sleep') nap(automatic?'ai':'manual');
   else if (id==='seek') seek(!automatic);
   else if (id==='dock') return startDock(!automatic);
@@ -1927,7 +2497,7 @@ function performMove(id,automatic) {
   else if (id==='perch') goPerch();
   else if (id==='top') return goTop(!automatic);
   else if (id==='clock'||id==='island') return goTop(!automatic,null,id);
-  else if (id==='listen') animate('preview','listen',clips.listen.ms*2);
+  else if (id==='listen') previewMusic();
   else if (id==='run') run();
   else if (expressions.includes(id)) {
     if (id==='heart') heartsUntil=now+1600;
@@ -1939,17 +2509,22 @@ function acceptResponse(clean,ctx) {
   const {user,background,automatic,silent,list,waiting,turn}=ctx;
   now=Date.now();
   if (!user && (clean==='[skip]' || turn!==interaction || (background && (panelOpen || !autoReady())))) return;
-  const mark=clean.match(/^\[([a-z]+)\]\s*/);
-  const tag=mark && Object.prototype.hasOwnProperty.call(moves,mark[1])?mark[1]:'';
+  const mark=clean.match(/^\[([a-z]+(?:>[a-z]+){0,3})\]\s*/);
+  const proposed=mark && planSteps(mark[1],list);
+  const tag=proposed?.[0] || (mark && Object.prototype.hasOwnProperty.call(moves,mark[1])?mark[1]:'');
   let reply=shortText((tag?clean.slice(mark[0].length):clean).trim(),240);
   const direct=user && enabled('aiact') && requestedMove(user);
   const blocked=user && /别|不要|不许|不用|禁止|不能|不想|我(?:要|想|该|准备|打算)(?:去)?睡|don't|do not/i.test(user.replace(/要不要/g,''));
   const allowed=turn===interaction && (!waiting || bubble===waiting) && (user?enabled('aiact'):automatic && autonomy());
-  const chosen=allowed && !blocked && !/^\[[a-z]+\]/.test(reply) &&
-    (direct || (list.includes(tag) && (automatic || !expressions.includes(tag)) && tag));
+  const steps=(!direct && (requestedSteps(user,list) || proposed)) || null;
+  const chosen=allowed && !blocked && !reply.startsWith('[') &&
+    (direct || steps?.[0] || (list.includes(tag) && (automatic || !expressions.includes(tag)) && tag));
   const acted=chosen && performMove(chosen,automatic);
   if (acted && direct && tag && tag!==direct && !expressions.includes(tag)) reply='';
-  if (acted) recentMove=chosen;
+  if (acted) {
+    recentMove=chosen;
+    sequence=steps && !quiet?{steps:steps.slice(1),automatic,deadline:now+45000}:null;
+  }
   if (silent) {
     if (waiting && bubble===waiting) hush();
     if (!background && !acted) say('我想先歇一会儿','Taking a breather');
@@ -1980,6 +2555,7 @@ async function sendChat(user,background=false,pickNow=false) {
   if (!chat.session || editor || chat.pending || chat.autoBusy || chat.prompting || chatProblem()) return;
   if (pickNow && (!screen || screen.full || quiet || screen.idle || screen.saver || grab || game || visit || sleepy())) return;
   const generation=++chat.generation;
+  if (user || pickNow) noteInteraction();
   const connection=chat.session;
   const turn=interaction;
   const automatic=autonomy() && (background || pickNow);
@@ -2010,12 +2586,12 @@ async function sendChat(user,background=false,pickNow=false) {
   try {
     if (connection.kind==='dpapi') {
       let token;
-      try { token=await unlockCredential(connection); }
-      catch {
+      try { token=await vault('Unlock',connection.site,connection.blob); }
+      catch (err) {
         if (generation!==chat.generation) return;
         const visible=waiting && bubble===waiting;
         pauseConnection();
-        chat.error=tr('无法解密，自动连接已暂停。请用原 Windows 账户重试或重新保存。','Cannot unlock. Retry with the original Windows account or replace the key.');
+        chat.error=tr('自动连接已暂停。','Auto reconnect paused. ')+vaultError(err);
         if (visible) showReply(chat.error);
         panel(true);
         return;
@@ -2064,16 +2640,18 @@ async function sendChat(user,background=false,pickNow=false) {
 }
 
 function panel(force=false) {
-  const key=[page,skin().id,page===3?previewFrame().id:null,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island,
+  const key=[page,!!wand,!!outing,pendingGift,skin().id,page===3?previewFrame().id:null,state,hits,pats,quiet,!!perch,game?.score,!!visit,visit?.path.island,
     displays.length,displays.indexOf(screen),!!journey,!!dockTrip].join(',');
   if (!force && key===panelKey) return;
   panelKey=key;
-  const status = game ? tr('找到 '+game.score+' / 5','Found '+game.score+' / 5') :
+  const status = wand?tr('追羽毛','Teaser'):outing?tr('出走中','On a trip'):state==='sulk'?tr('闹别扭','Sulking'):
+    state==='present'?tr('送礼物','Gifting'):state==='caught'?tr('装乖','Innocent'):
+    state==='islandNap'?tr('岛边打盹','Island nap'):game ? tr('找到 '+game.score+' / 5','Found '+game.score+' / 5') :
     journey ? tr('跨屏跑动','Crossing') : dockTrip ? tr('在 Dock 玩','Dock play') :
     sleepy() ? tr('睡着了','Sleeping') : quiet ? tr('安静陪伴','Paused') :
     state==='listen' || state==='preview' ? tr('一起听歌','Listening') :
     visit ? (visit.path.island ? tr('灵动岛旁','By the island') : tr('顶栏散步','Top bar')) :
-    perch ? tr('在窗沿上','On a window') : tr('在桌面上','On desktop');
+    perch ? tr('在窗沿上','On a window') : enabled('pin') ? tr('已置顶','Pinned') : tr('在桌面上','On desktop');
   const title = tr('釉团','Youtuan');
   const id=game?16:sleepy()?21:state==='listen'||state==='preview'?103:0;
   const count=n=>n>9999?'9999+':String(n);
@@ -2092,14 +2670,17 @@ function panel(force=false) {
       {tag:'select',options:pages,value:pages[page],act:'page'}
     ] : [{tag:'row',icon:'E713',text:pages[2],open:':settings:youtuan'}]),
     {tag:'gap'},
-    ...(page===3 ? wardrobe() : page===2 ? options() : page===1 ? chatPanel() : controls())
+    ...(page===4 ? adventurePanel() : page===3 ? wardrobe() : page===2 ? options() : page===1 ? chatPanel() : controls())
   ]);
 }
 
 desk.on('media', e=>{
-  // 不读取或存储歌名、歌手等元数据。
+  // 宿主在切歌或播放状态变化时发出 media。只使用播放状态，不记录歌名。
   const on=e.playing===true || e.playing===1;
-  if (playing===on) return;
+  if (playing===on && !on) return;
+  now=Date.now();
+  if (on && enabled('party')) solo();
+  else {partyUntil=0;nextParty=Infinity;}
   playing=on;
   if (!screen || screen.full) return;
   tick();
@@ -2111,12 +2692,16 @@ desk.on('space', s=>{
   displays=Array.isArray(s.screens)?s.screens.filter(v=>v?.id && v.w>0 && v.h>0):[];
   const desired=grab?.moved?screen.id:wanted;
   s=screenOf(desired) || displays.find(v=>v.home) || displays[0] || s;
-  if (!initial && screen.id!==s.id) changeScreen(s);
+  if (!initial && screen.id!==s.id) {
+    sequence=outing=null;
+    changeScreen(s);
+  }
   if (editor && (screen.left!==s.left || screen.top!==s.top || screen.w!==s.w || screen.h!==s.h)) hush();
   screen=s;
   syncMenu();
   if (s.full) {
-    if (journey) relax();
+    if (outing || journey || state==='islandNap') relax();
+    outing=sequence=null;stopWand();
     interaction++;
     clearTimeout(tickId);
     grab=gaze=null;
@@ -2152,6 +2737,11 @@ desk.on('layer', e=>{
       e={...e,x,y};
     }
   }
+  if (e.name==='token' && pendingGift>=0 && tokenFrame && now<giftUntil && e.button===0) {
+    if (e.type==='down') giftPress=true;
+    if (e.type==='up' && giftPress) collectGift();
+    return;
+  }
   if (e.name==='message') return speechEvent(e);
   if (e.name!=='kitten') return;
   if (['near','far','wheel'].includes(e.type)) {
@@ -2162,6 +2752,7 @@ desk.on('layer', e=>{
   }
   if (e.button!==0) return;
   if (e.type==='down') {
+    noteInteraction();
     interaction++;
     if (chat.autoBusy) {
       chat.generation++;
@@ -2171,11 +2762,12 @@ desk.on('layer', e=>{
       panel(true);
     }
     gaze=null;
-    grab={screen:screen.id,x:e.x,y:e.y,since:now,last:now,moved:false,level:visit?'top':'desktop'};
+    grab={screen:screen.id,x:e.x,y:e.y,since:now,last:now,moved:false,level:catLevel()};
   } else if (grab && (e.type==='move' || e.type==='up' && (grab.moved || grab.screen!==screen.id) && e.over)) {
     grab.last=now;
     if (!grab.moved) {
       if (grab.screen===screen.id && Math.hypot(e.x-grab.x,e.y-grab.y)<5) return;
+      lifts=enabled('moods') && now-lastLift<=18000?lifts+1:1;lastLift=now;
       lastTap=null;
       if (bubble?.chat) hush();
       game=perch=visit=null;
@@ -2201,6 +2793,7 @@ desk.on('layer', e=>{
     }
     else if (click && state!=='fall') {
       if (state==='hop' || state==='cross') sit(null,x);
+      if (state==='sulk') {soothe();return tick();}
       if (aiEnabled() && !game && !sleepy()) {
         lastTap=null;
         if (!editor && !chat.pending && !chat.autoBusy && !chat.prompting) return replyHere();
@@ -2217,6 +2810,7 @@ desk.on('layer', e=>{
   tick();
 });
 desk.on('act',({act,text})=>{
+  if (['wand','trip','surprise','prank'].includes(act)) return adventure(act);
   if (act==='wardrobe') {
     page=3;previewStart=Date.now();panel(true);
     if (!panelOpen) desk.open(':plugin:youtuan');
@@ -2233,6 +2827,7 @@ desk.on('act',({act,text})=>{
   if (act==='match_voice' && aiEnabled()) return desk.set('style',skin().voice);
   const chosen=skins.find(s=>act==='skin_'+s.id);
   if (chosen) return desk.set('skin',chosen.id);
+  if (act==='pin') return desk.set('pin',enabled('pin')?'0':'1');
   if (act==='speak') return replyHere();
   if (act==='page') {
     page=Math.max(0,pages.indexOf(text));
@@ -2242,8 +2837,17 @@ desk.on('act',({act,text})=>{
   if (act.startsWith('chat_')) return chatAction(act,text);
   if (act==='size' && Number.isFinite(+text)) return desk.set('size',clamp(Math.round(+text/8)*8,72,208));
   if (act==='energy' && energies.includes(text)) return desk.set('energy',levels[energies.indexOf(text)]);
-  if (switches.some(([name])=>act==='pref_'+name) && ['0','1'].includes(text))
-    return desk.set(act.slice(5),text);
+  if (act.startsWith('pref_') && ['0','1'].includes(text)) {
+    const key=act.slice(5);
+    if (key==='chain' || switches.some(([name])=>name===key)) return desk.set(key,text);
+    if (extras.some(([name])=>name===key)) {
+      desk.storage.set('funPrefs',{...funPrefs,[key]:text});
+      funPrefs[key]=text;
+      settingsChanged();
+    }
+    return;
+  }
+  noteInteraction();
   if (act==='nextscreen' && screen && !grab && displays.length>1) {
     now=Date.now();
     interaction++;
@@ -2267,7 +2871,7 @@ desk.on('act',({act,text})=>{
   else {
     if (game) home();
     if (act==='top') visit?leaveTop():goTop(true);
-    if (act==='listen') animate('preview','listen',clips.listen.ms*2);
+    if (act==='listen') previewMusic();
     if (act==='perch') goPerch();
     if (act==='run') run();
     if (act==='dockplay' && !startDock(true)) say('需要露出 Dock 和空地哦','I need room by the Dock');
@@ -2285,12 +2889,21 @@ desk.on('act',({act,text})=>{
   tick();
   panel();
 });
-desk.on('set',()=>{
+desk.on('set',settingsChanged);
+function settingsChanged() {
   now=Date.now();
   refreshChatConfig();
+  syncMenu();
   panelKey='';
   if (panelOpen) panel(true);
   if (!screen || screen.full) return;
+  if (state==='sulk' && !enabled('moods')) relax();
+  if (dockTrip?.sneak && !enabled('mischief')) dockTrip.sneak=false;
+  if (!enabled('party')) partyUntil=0;
+  else if (playing && nextParty===Infinity) solo();
+  if (!enabled('moods')) lifts=0;
+  if (!enabled('pointer') || !enabled('eggs')) still=null;
+  if (state==='islandNap' && !enabled('eggs')) relax();
   if (energy()!==previousEnergy) {
     previousEnergy=energy();
     if (lively() && !grab && !game && !visit && !quiet && !sleepy() && !bubble?.chat &&
@@ -2305,7 +2918,7 @@ desk.on('set',()=>{
   if (!enabled('roam') && state==='run') relax();
   updateLayout();
   tick();
-});
+}
 desk.on('show',()=>{panelOpen=true;panel(true);});
 desk.on('hide',()=>{panelOpen=false;});
 desk.bar({icon:'E734',text:tr('釉团','Youtuan')});

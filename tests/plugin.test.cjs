@@ -347,7 +347,7 @@ test('panel uses six illustrated cards, four icon shortcuts and native settings'
   for(const c of cells) assert(c.icon && c.cols===4 && c.right.length<5);
   h.act('page','偏好设置');
   const switches=h.panel().filter(e=>e.tag==='switch');
-  assert.equal(switches.length,12);
+  assert.equal(switches.length,13);
   assert(switches.some(e=>e.act==='pref_dockplay'));
   for(const e of switches)assert(e.icon && e.text.length<13);
   h.act('pref_top','0');h.act('size','152');h.act('energy','活泼');
@@ -573,7 +573,7 @@ test('remembered DPAPI connection starts proactively without showing the panel; 
   const db=new Map(),commands=[],calls=[];
   const run=async cmd=>{
     commands.push(cmd);
-    return cmd.includes('-Mode Prompt')?'DPAPI:'+ciphertext:'KEY:fixture-secret';
+    return 'warning\r\nYT1:'+(cmd.includes('-Mode Prompt')?'DPAPI:'+ciphertext:cmd.includes('-Mode Verify')?'OK':'KEY:fixture-secret')+'\r\n';
   };
   const fetch=async(url,req)=>{calls.push([url,req.headers.Authorization]);return answer('来啦')};
   const h=boot(db,run,fetch);
@@ -581,15 +581,16 @@ test('remembered DPAPI connection starts proactively without showing the panel; 
   await h.act('chat_secure');
   assert.equal(db.get('aiConnection').blob,ciphertext);
   assert(!JSON.stringify([...db]).includes('fixture-secret'));
-  assert.equal(commands.length,1);
+  assert.equal(commands.length,2);
+  assert.match(commands[1],/-Mode Verify/);
   const again=boot(db,run,fetch);
   assert.equal(again.read('chat.session.kind'),'dpapi');
   assert.equal(again.read('panelOpen'),false);
-  assert.equal(commands.length,1,'decryption deferred until request');
+  assert.equal(commands.length,2,'no decryption on boot');
   again.elapse(59900);assert.equal(calls.length,0);
   again.elapse(1500);await flushed();
   assert.deepEqual(calls,[['http://127.0.0.1:12345/v1/chat/completions','Bearer fixture-secret']]);
-  assert.equal(commands.length,2);
+  assert.equal(commands.length,3);
   assert(!commands.join('').includes('fixture-secret'));
   assert(!JSON.stringify([...db]).includes('fixture-secret'));
   assert(!JSON.stringify(again.panel()).includes('fixture-secret'));
@@ -632,12 +633,12 @@ test('disabled AI, different provider and malformed records never unlock a key o
   assert.equal(calls,0);
 });
 test('bad DPAPI credentials pause reconnection, never fall back to an unauthenticated request',async()=>{
-  for(const result of ['FAILED','KEY:abc\ninjected','']){
+  for(const result of ['YT1:UNLOCK','YT1:KEY:abc\ninjected','YT1:KEY:first\nYT1:KEY:second','YT1:SYSTEM','']){
     const db=persisted();let n=0;
     const h=boot(db,async()=>result,()=>n++);
     h.elapse(61000);await flushed();
     assert.equal(n,0);assert.equal(db.get('aiConnection').paused,true);
-    assert.match(h.read('chat.error'),/解密/);
+    assert.match(h.read('chat.error'),/自动连接已暂停/);
     assert.equal(boot(db,()=>n++,()=>n++).read('chat.session'),null);
   }
 });
@@ -645,10 +646,10 @@ test('a stale or cancelled key dialog cannot overwrite the previous connection',
   let finish;
   const db=persisted(),h=boot(db,()=>new Promise(resolve=>finish=resolve));
   openChat(h);
-  const one=h.act('chat_secure');finish('CANCEL');await one;
+  const one=h.act('chat_secure');finish('YT1:CANCEL');await one;
   assert.equal(h.read('chat.session.kind'),'dpapi');
   const two=h.act('chat_secure');h.set({endpoint:'https://example.org/v1'});
-  finish('DPAPI:'+'B'.repeat(256));await two;
+  finish('YT1:DPAPI:'+'B'.repeat(256));await two;
   assert.equal(db.get('aiConnection').blob,ciphertext);
   assert.equal(h.read('chat.session'),null);
 });
@@ -657,13 +658,13 @@ test('no stale request after switching endpoints or disabling automatic chat dur
     let finish,calls=0;
     const h=boot(persisted(),()=>new Promise(resolve=>finish=resolve),()=>calls++);
     h.elapse(61000);
-    h.set(patch);finish('KEY:fixture-secret');await flushed();
+    h.set(patch);finish('YT1:KEY:fixture-secret');await flushed();
     assert.equal(calls,0);
   }
 });
 test('authorization failure persists a paused connection and temporary access stays memory-only',async()=>{
   const db=persisted();
-  const h=boot(db,async()=>'KEY:fixture-secret',async()=>({status:401,ok:false}));
+  const h=boot(db,async()=>'YT1:KEY:fixture-secret',async()=>({status:401,ok:false}));
   openChat(h);await h.act('chat_send','hello');
   assert.equal(db.get('aiConnection').paused,true);
   h.act('chat_once');h.act('chat_connect','another-fixture');
@@ -1242,4 +1243,286 @@ test('top bar parts use display-local bounds, track the same app and yield to ex
   assert.equal(h.read('visit'),null);
   assert(h.read("performMove('clock',false)"));assert.equal(h.read('visit.part.kind'),'clock');
   assert.equal(h.pokes.length,0);
+});
+
+test('pinning above a maximized window keeps speech and effects visible but drops stale perches',()=>{
+  const s=screen(),settings={size:'72',seek:0,roam:0,top:0},h=harness(s,settings);
+  h.handlers.show();h.act('page','偏好设置');
+  assert.equal(h.panel().find(e=>e.act==='pref_pin').check,false);
+  h.act('pref_pin','1');
+  assert.equal(h.layers.message.level,'top');
+  assert.equal(h.layers.kitten.level,'top');
+  drag(h,415,110);h.elapse(1400);assert.equal(h.read('perch.id'),'a');
+  s.windows.push({id:'chrome',x:0,y:32,w:1600,h:968});
+  h.handlers.space(s);
+  assert.equal(h.read('perch'),null);
+  h.act('pet');
+  assert.equal(h.layers.effects.level,'top');
+  assert.equal(h.layers.effects.hit,false);
+  assert.equal(h.layers.message.level,'top');
+  assert.equal(h.layers.kitten.level,'top');
+  h.act('game');h.elapse(1600);assert.equal(h.read('game'),null);
+  h.handlers.space({...s,full:true});assert.equal(h.layers.kitten.w,0);
+  h.handlers.space(s);assert.equal(h.layers.kitten.level,'top');
+  assert.equal(harness(s,settings).layers.kitten.level,'top');
+  h.act('pin');assert.equal(h.layers.kitten.level,'desktop');
+  assert.equal(h.panel().find(e=>e.act==='pref_pin').check,false);
+});
+test('pin switch during a drag preserves the captured window until release in both directions',()=>{
+  for(const pin of ['0','1']){
+    const h=harness(screen(),{pin});
+    h.event('down',800,500);h.event('move',840,625);h.act('pin');
+    assert.equal(h.layers.kitten.level,pin==='1'?'top':'desktop');
+    assert.equal(!!h.layers.held,pin==='0');
+    h.event('up',840,625);
+    assert.equal(h.layers.kitten.level,pin==='1'?'desktop':'top');
+    assert.equal(h.layers.held,undefined);
+  }
+});
+test('pinned comic follows the layer switch and closes when unpinned under an app',()=>{
+  const s=screen();s.windows=[{id:'max',x:0,y:32,w:1600,h:968}];
+  const h=harness(s,{pin:'1'});
+  h.read("showComic('test');tick()");
+  assert.equal(h.layers.message.level,'top');
+  assert.equal(h.layers.message.hit,true);
+  h.act('pin');
+  assert.equal(h.layers.message,undefined);
+});
+test('resume verifies locally and failed replacement keeps the previous encrypted record',async()=>{
+  const db=persisted(),old=db.get('aiConnection');old.paused=true;
+  let outcome='YT1:UNLOCK',fetches=0;
+  const h=boot(db,async cmd=>cmd.includes('-Mode Prompt')?'YT1:DPAPI:'+'B'.repeat(256):outcome,()=>fetches++);
+  openChat(h);
+  await h.act('chat_resume');
+  assert.equal(h.read('chat.session'),null);
+  assert.match(h.read('chat.error'),/Windows 无法解密/);
+  await h.act('chat_secure');
+  assert.equal(db.get('aiConnection'),old);
+  outcome='warning\r\nYT1:OK\r\n';
+  await h.act('chat_resume');
+  assert.equal(h.read('chat.session.kind'),'dpapi');
+  assert.equal(db.get('aiConnection').paused,false);
+  assert.equal(fetches,0);
+});
+test('a stale verification cannot replace the record and execution failures never expose diagnostics',async()=>{
+  const db=persisted();let done;
+  const h=boot(db,async cmd=>cmd.includes('-Mode Prompt')?'YT1:DPAPI:'+'B'.repeat(256):new Promise(r=>done=r));
+  openChat(h);
+  const save=h.act('chat_secure');await flushed();
+  h.set({endpoint:'https://example.org/v1'});done('YT1:OK');await save;
+  assert.equal(db.get('aiConnection').blob,ciphertext);
+  const b=boot(db,async()=>{throw Error('private-details')});
+  openChat(b);await b.act('chat_send','hello');
+  assert.match(b.read('chat.error'),/PowerShell/);
+  assert(!JSON.stringify(b.panel()).includes('private-details'));
+  assert.equal(db.get('aiConnection').paused,true);
+});
+
+const lawn=()=>({w:1500,h:900,windows:[]});
+const calm={top:0,nap:0,seek:0,cross:0,dockplay:0};
+test('fun controls fit the host field budget and persist without overriding chat settings',()=>{
+  assert(read('plugin.ini').match(/^set=/gm).length<=32);
+  const db=new Map(),h=harness(lawn(),{},null,db);
+  h.handlers.show();h.act('page','奇遇');
+  assert.equal(h.panel().filter(v=>v.tag==='switch').length,9);
+  assert.equal(h.panel().filter(v=>v.tag==='cell').length,4);
+  h.act('pref_gifts','0');h.act('pref_party','0');
+  h.act('pref_invalid','1');
+  assert.equal(h.read("enabled('gifts')"),false);
+  assert.equal(harness(lawn(),{},null,db).read("enabled('party')"),false);
+  assert.deepEqual(Object.keys(db.get('funPrefs')),['gifts','party']);
+});
+test('gift survives relaunch, requires a click, collects each design and never duplicates a click',()=>{
+  const db=new Map(), h=harness(lawn(),calm,null,db);
+  h.act('surprise');assert.equal(h.layers.token.hit,true);
+  const index=h.read('pendingGift');
+  const again=harness(lawn(),calm,null,db);
+  assert.equal(again.read('pendingGift'),index);
+  again.act('surprise');
+  assert.equal(db.get('keepsakes').counts[index],1);
+  for(let i=0;i<5;i++){
+    again.act('surprise');
+    const t=again.layers.token;assert(t.hit);
+    for(const type of ['down','up','up'])again.handlers.layer({name:'token',type,button:0,x:t.x+20,y:t.y+20});
+    assert.equal(again.layers.token,undefined);
+  }
+  assert(db.get('keepsakes').counts.every(n=>n===1));
+  again.act('page','奇遇');
+  assert(again.panel().find(e=>e.tag==='columns').items.every(([c])=>c.draw.length>4));
+});
+test('dreams appear on sleeping pets, are click-through and disappear immediately on wake or suppression',()=>{
+  for(const skin of ['cat','midnight','fox']){
+    const h=harness(lawn(),{...calm,skin});
+    h.act('nap');h.elapse(6100);
+    assert.equal(h.layers.token.hit,false);assert.equal(h.read('state'),'sleep');
+    h.act('pref_dreams','0');assert(!h.layers.token);
+    h.act('pref_dreams','1');h.act('nap');assert(!h.layers.token);
+    assert.equal(h.read('state'),'wake');
+  }
+});
+test('third quick lift sulks until a pat, then responds normally again even with AI enabled',()=>{
+  const h=harness(lawn(),{...calm,ai:1});
+  for(let i=0;i<3;i++){drag(h,500+i*90,610);h.elapse(1600);}
+  assert.equal(h.read('state'),'sulk');
+  assert(h.layers.kitten.draw.some(v=>v.startsWith('circle')));
+  h.click();assert.equal(h.read('action'),'tail');assert(!h.opened.length);
+  assert(h.layers.effects);h.elapse(2500);
+  drag(h,540,610);h.elapse(1900);assert.notEqual(h.read('state'),'sulk');
+});
+test('daily stretch, noon doze and nightcap use local hours and respect quiet mode',()=>{
+  for(const [hour,expect] of [[8,'stretch'],[12,'doze'],[23,'goodnight']]){
+    const start=new Date(2026,0,10,hour).getTime();
+    const h=harness(lawn(),{...calm,nap:1},null,new Map(),null,start);
+    h.read('hush();relax();nextRoutine=0;tick()');
+    assert.equal(h.read('state'),expect);
+    if(hour===23)assert.equal(h.read('propName()'),'cap');
+    h.act('quiet');assert.equal(h.read('propName()'),'');
+  }
+});
+test('party swaps instruments on track changes, ignores private metadata and obeys effects',()=>{
+  for(const skin of ['cat','midnight','fox']){
+    const h=harness(lawn(),{skin});
+    for(const instrument of ['drum','guitar']){
+      h.handlers.media({playing:true,get title(){throw Error()},get artist(){throw Error()}});
+      assert.equal(h.read('propName()'),instrument);
+      assert(h.layers.kitten.draw.length>7);assert(h.layers.effects);
+      assert(!h.layers.kitten.draw.join(' ').includes('NaN'));
+    }
+    h.set({effects:0});assert.equal(h.layers.kitten.draw.length,1);
+    h.handlers.media({playing:false});assert.equal(h.read('propName()'),'');
+  }
+});
+test('feather tracks pointer without capturing clicks, starts a chase and cleans up on timeout or full screen',()=>{
+  const h=harness(lawn(),calm);h.act('wand');
+  h.event('near',845,807);
+  assert(h.layers.feather && !h.layers.feather.hit);
+  assert(h.read('chase.wand'));const start=h.read('x');
+  h.elapse(1300);assert(h.read('x')<start);
+  h.event('far');assert(!h.layers.feather);
+  h.elapse(28500);assert.equal(h.read('wand'),null);
+  h.act('wand');h.event('near',665,810);h.handlers.space({...lawn(),full:true});
+  assert(!h.layers.feather);assert.equal(h.read('wand'),null);
+});
+test('prank retreats on discovery without a poke; an undisturbed hug bounces once per icon',()=>{
+  for(const caught of [true,false]){
+    const h=harness(dual(),opts17);
+    h.act('prank');until(h,"dockTrip?.phase==='tap'");
+    h.elapse(320);
+    if(caught){
+      h.event('near',h.read('x'),h.read('y')-25);
+      assert.equal(h.read('state'),'caught');assert(!h.layers.paw);
+      h.elapse(2400);assert.equal(h.pokes.length,0);
+    }else{
+      h.elapse(240);assert(h.layers.paw.draw.length>=11);
+      h.elapse(4400);assert.equal(h.pokes.length,2);
+      assert.equal(new Set(h.pokes.map(p=>p.id)).size,2);
+    }
+  }
+});
+test('suitcase trip scouts a seam, visits the other monitor, returns and does not change home',()=>{
+  const h=harness(dual(),opts17);
+  h.act('trip');assert.equal(h.read('propName()'),'pack');
+  until(h,"state==='scout'");until(h,"screen.id==='other'");
+  until(h,"outing?.phase==='wait'");
+  until(h,"screen.id==='home' && !outing",35000);
+  assert(!h.storage.has('screen'));
+  h.act('trip');h.act('home');h.elapse(2600);
+  assert.equal(h.read('outing'),null);
+});
+test('egg naps beside island, startles on expansion and never stays over the expanded controls',()=>{
+  const s=barScreen(),h=harness(s,{size:96});
+  h.act('top');until(h,"state==='islandNap'",12000);
+  s.island.open=true;s.island.w=392;h.handlers.space(s);
+  assert(!h.read('visit'));assert.equal(h.read('action'),'jump');assert.equal(h.layers.kitten.level,'desktop');
+});
+test('screen-edge peeks and idle pointer cuddles use free space and leave the click target clear',()=>{
+  const h=harness(lawn(),calm);
+  h.read('hush();relax();nextEdge=0;tick()');until(h,"state==='edge'");
+  assert(h.read("action==='peek_left' || action==='peek_right'"));
+  h.read('hush();sit(null,750);relax(10000);nextCuddle=0;tick()');
+  h.event('near',880,840);until(h,"state==='cuddle'");
+  assert(h.read('x')<880-64);
+});
+test('a single model call executes a bounded chain in order and does not expose markup in chat',async()=>{
+  let n=0;
+  const h=connected(async()=>{n++;return answer('[wave>jump>tail>sleep] 等我一下')});
+  await h.act('chat_send','表演完再睡');
+  assert.equal(h.read('action'),'wave');assert.equal(h.read('chat.history[0].reply'),'等我一下');
+  until(h,"action==='jump'");until(h,"action==='tail'");until(h,"state==='sleep'");
+  assert.equal(n,1);assert.equal(h.read('sequence'),null);
+});
+test('AI moves to a second monitor before hiding and waits for an actual click',async()=>{
+  const pair=dual();pair.screens[1].windows=[{id:'open',x:250,y:300,w:570,h:420}];
+  const h=harness(pair,{...opts17,...aiSettings()},async()=>answer('[cross>seek] 我藏好啦'));
+  openChat(h);h.act('chat_once');h.act('chat_connect','fixture');
+  await h.act('chat_send','先跑到副屏，再躲起来');
+  until(h,"screen.id==='other' && state==='peek'");
+  h.click();assert.equal(h.read('game.score'),1);
+});
+test('invalid, cancelled or disabled AI sequences never start the next step',async()=>{
+  for(const tag of ['wave>open>sleep','wave>jump>jump>jump>sleep','sleep>jump','wave>constructor','wave>sleep']){
+    const h=connected(async()=>answer('['+tag+'] ok'));
+    if(tag==='wave>sleep')h.act('pref_chain','0');
+    await h.act('chat_send','来个表演');assert(!h.read('sequence || sleepy()'));
+  }
+  for(const cancel of ['drag','full','off','quiet']){
+    const h=connected(async()=>answer('[wave>sleep] 好'));
+    await h.act('chat_send','来个表演');assert(h.read('sequence'));
+    if(cancel==='drag')drag(h,560,650);
+    if(cancel==='full')h.handlers.space({...screen(),full:true});
+    if(cancel==='off')h.set({aiact:0});
+    if(cancel==='quiet')h.act('quiet');
+    h.elapse(4800);assert(!h.read('sequence || sleepy()'));
+  }
+});
+
+test('scheduled gifts and outings respect quiet, full screen and per-feature opt-outs',()=>{
+  const h=harness(lawn(),calm);
+  h.act('quiet');h.read('giftAt=outingsAt=0;hush();tick()');
+  assert.equal(h.read('pendingGift'),-1);assert(!h.read('outing'));
+  h.act('quiet');h.read('hush();giftAt=outingsAt=0;relax();tick()');
+  assert(h.layers.token);h.handlers.space({...lawn(),full:true});assert(!h.layers.token);
+  h.handlers.space(lawn());h.act('surprise');
+  h.read('hush();relax();outingsAt=0;tick()');
+  assert.equal(h.read('outing.phase'),'pack');
+  h.act('pref_outing','0');assert(!h.read('outing'));
+  h.act('pref_gifts','0');h.read('hush();giftAt=0;relax();tick()');
+  assert.equal(h.read('pendingGift'),-1);
+});
+test('manual outings work with auto-roam disabled and cancel on screen removal',()=>{
+  const s=dual(),h=harness(s,{...opts17,roam:0,cross:0});
+  h.act('trip');until(h,"screen.id==='other'");
+  h.handlers.space({...s,screens:[s.screens[0]]});
+  assert.equal(h.read('outing'),null);
+  assert.equal(h.read('screen.id'),'home');
+  assert(!h.storage.has('screen'));
+});
+test('three sulking poses stay inside the drawing budget and manual music needs no provider',()=>{
+  const h=harness(lawn(),calm);
+  const colors=new Set();
+  for(const skin of ['cat','fox','midnight']){
+    h.set({skin});h.act('listen');
+    assert(h.layers.kitten.draw.length>8);
+    h.read("animate('sulk','idle',16000);tick()");
+    const draw=h.layers.kitten.draw;
+    assert(draw.length<500);assert(!draw.join(' ').match(/NaN|undefined|Infinity/));
+    colors.add(draw[0]);h.click();
+  }
+  assert.equal(colors.size,3);
+});
+test('autonomous sequence can choose two expressions but never runs after autonomy is revoked',async()=>{
+  for(const cancel of [true,false]){
+    let calls=0;
+    const h=boot(new Map(),null,async()=>{calls++;return answer('[wave>jump]')},{autonomy:1,proactive:0});
+    openChat(h);h.act('chat_anonymous');await h.act('chat_pick');
+    assert.equal(h.read('action'),'wave');assert(h.read('sequence'));
+    if(cancel)h.set({autonomy:0});
+    h.elapse(1620);assert.equal(h.read('action')==='jump',!cancel);assert.equal(calls,1);
+  }
+});
+test('a plain model reply still follows a clear local sequence exactly once',async()=>{
+  const h=connected(async()=>answer('没问题'));
+  await h.act('chat_send','先挥挥手，再跳一下，最后去睡觉');
+  assert.equal(h.read('action'),'wave');
+  until(h,"action==='jump'");until(h,"state==='sleep'");
 });
